@@ -173,6 +173,50 @@ private:
     return true;
 }
 
+// When path is a symbolic link to an existing file, writes the file it points
+// to into resolved and returns true. The replace in WriteFileAtomically renames
+// the temporary file over its target, and a rename over a symbolic link
+// replaces the link itself with a regular file. Returns false for a regular
+// file, a missing file and a link whose target is missing; the path is then
+// written as it is.
+[[nodiscard]] bool ResolveSymbolicLinkTarget(
+    const ExecutableRelativePath& path,
+    ExecutableRelativePath& resolved) noexcept {
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 ||
+        (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    // Opened without FILE_FLAG_OPEN_REPARSE_POINT, so the handle is the
+    // link's target.
+    UniqueFile target{::CreateFileW(
+        path.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr)};
+    if (!target.IsValid()) {
+        return false;
+    }
+    // A \\?\ path (\\?\UNC\ for a network share), which CreateFileW and
+    // MoveFileExW accept.
+    const DWORD length = ::GetFinalPathNameByHandleW(
+        target.Get(),
+        resolved.storage.data(),
+        static_cast<DWORD>(resolved.storage.size()),
+        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length == 0 || length >= resolved.storage.size()) {
+        resolved.storage[0] = L'\0';
+        resolved.length = 0;
+        return false;
+    }
+    resolved.length = length;
+    return true;
+}
+
 }
 
 bool ResolveExecutableRelativePath(
@@ -285,8 +329,15 @@ bool WriteFileAtomically(
         return false;
     }
 
+    // A symbolic link keeps pointing at the same file: the temporary file goes
+    // next to the link's target and replaces the target.
+    ExecutableRelativePath linkTarget;
+    const ExecutableRelativePath& writePath =
+        ResolveSymbolicLinkTarget(targetPath, linkTarget) ? linkTarget : targetPath;
+
     ExecutableRelativePath temporaryPath;
-    if (!AppendSuffix(targetPath, L".tmp", temporaryPath)) {
+    // if (!AppendSuffix(targetPath, L".tmp", temporaryPath)) {
+    if (!AppendSuffix(writePath, L".tmp", temporaryPath)) {
         ::SetLastError(ERROR_FILENAME_EXCED_RANGE);
         return false;
     }
@@ -326,7 +377,8 @@ bool WriteFileAtomically(
 
     if (::MoveFileExW(
             temporaryPath.c_str(),
-            targetPath.c_str(),
+            // targetPath.c_str(),
+            writePath.c_str(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == FALSE) {
         const DWORD error = ::GetLastError();
         (void)::DeleteFileW(temporaryPath.c_str());
