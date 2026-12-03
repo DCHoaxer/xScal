@@ -120,6 +120,11 @@ GamepadSuppressionState activeSuppression;
 std::atomic<XInputGetStateFn> activeXInputGetState;
 std::atomic<XInputGetCapabilitiesFn> activeXInputGetCapabilities;
 std::atomic<XInputSetStateFn> activeXInputSetState;
+// xinput1_4.dll functions asked for the indices the game's XInput reports
+// empty. Null when the game already calls xinput1_4.
+std::atomic<XInputGetStateFn> xinput14GetState;
+std::atomic<XInputGetCapabilitiesFn> xinput14GetCapabilities;
+std::atomic<XInputSetStateFn> xinput14SetState;
 std::atomic<bool> activeFilterInstalled;
 std::mutex activeFilterLifecycleMutex;
 std::atomic<ForwardedGamepadQuery> activeForwardedGamepadQuery;
@@ -251,6 +256,9 @@ void RecordGameXInputResult(DWORD userIndex, DWORD status) noexcept {
 void ClearForwardingState() noexcept {
     activeForwardedGamepadQuery.store(nullptr, std::memory_order_release);
     activeScePadBluetoothFlag.store(nullptr, std::memory_order_release);
+    xinput14GetState.store(nullptr, std::memory_order_release);
+    xinput14GetCapabilities.store(nullptr, std::memory_order_release);
+    xinput14SetState.store(nullptr, std::memory_order_release);
     for (auto& connected : gameXInputConnected) {
         connected.store(false, std::memory_order_relaxed);
     }
@@ -543,6 +551,33 @@ bool GamepadInputFilterController::EnableScePadBluetooth(
     return true;
 }
 
+bool GamepadInputFilterController::ReadEmptyIndicesFromXInput14() noexcept {
+    std::scoped_lock lock{lifecycleMutex_};
+    if (!getStateHook_.IsActive()) {
+        return false;
+    }
+    const HMODULE xinput14 = ::GetModuleHandleW(L"xinput1_4.dll");
+    if (xinput14 == nullptr) {
+        return false;
+    }
+    const auto getState = reinterpret_cast<XInputGetStateFn>(
+        ::GetProcAddress(xinput14, "XInputGetState"));
+    if (getState == nullptr ||
+        getState == activeXInputGetState.load(std::memory_order_acquire)) {
+        return false;
+    }
+    xinput14GetCapabilities.store(
+        reinterpret_cast<XInputGetCapabilitiesFn>(
+            ::GetProcAddress(xinput14, "XInputGetCapabilities")),
+        std::memory_order_release);
+    xinput14SetState.store(
+        reinterpret_cast<XInputSetStateFn>(
+            ::GetProcAddress(xinput14, "XInputSetState")),
+        std::memory_order_release);
+    xinput14GetState.store(getState, std::memory_order_release);
+    return true;
+}
+
 bool SuppressGamepadButtonsForGame(
     std::uint16_t buttons,
     std::uint32_t userIndex) noexcept {
@@ -585,6 +620,11 @@ DWORD WINAPI HookedXInputGetState(
     }
     SetScePadBluetoothFlag();
     DWORD status = original(userIndex, state);
+    const auto fromXInput14 =
+        xinput14GetState.load(std::memory_order_acquire);
+    if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
+        status = fromXInput14(userIndex, state);
+    }
     RecordGameXInputResult(userIndex, status);
     if (status != ERROR_SUCCESS && state != nullptr &&
         ReadForwardedGamepad(userIndex, state->Gamepad)) {
@@ -608,7 +648,13 @@ DWORD WINAPI HookedXInputGetCapabilities(
         return ERROR_DEVICE_NOT_CONNECTED;
     }
     SetScePadBluetoothFlag();
-    const DWORD status = original(userIndex, flags, capabilities);
+    // const DWORD status = original(userIndex, flags, capabilities);
+    DWORD status = original(userIndex, flags, capabilities);
+    const auto fromXInput14 =
+        xinput14GetCapabilities.load(std::memory_order_acquire);
+    if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
+        status = fromXInput14(userIndex, flags, capabilities);
+    }
     RecordGameXInputResult(userIndex, status);
     XINPUT_GAMEPAD gamepad{};
     if (status == ERROR_SUCCESS || capabilities == nullptr ||
@@ -644,7 +690,12 @@ DWORD WINAPI HookedXInputSetState(
     if (original == nullptr) {
         return ERROR_DEVICE_NOT_CONNECTED;
     }
-    const DWORD status = original(userIndex, vibration);
+    // const DWORD status = original(userIndex, vibration);
+    DWORD status = original(userIndex, vibration);
+    const auto fromXInput14 = xinput14SetState.load(std::memory_order_acquire);
+    if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
+        status = fromXInput14(userIndex, vibration);
+    }
     XINPUT_GAMEPAD gamepad{};
     // Forwarded gamepads do not vibrate. The call reports success, as XInput
     // does for a connected controller.

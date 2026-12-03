@@ -68,6 +68,11 @@ public:
     // game calls XInputGetCapabilities or XInputGetState and the flag is not
     // 1. ScePadInit sets it to 0.
     [[nodiscard]] bool EnableScePadBluetooth(std::uintptr_t flagAddress) noexcept;
+    // Asks xinput1_4.dll for any index the game's XInput reports empty.
+    // Steam Input hooks only the highest XInput version loaded in the
+    // process, and xScal loads xinput1_4, so the game's older xinput1_3
+    // never returns Steam Input's virtual controller.
+    [[nodiscard]] bool ReadEmptyIndicesFromXInput14() noexcept;
 
 private:
     VtableHookPlatform platform_;

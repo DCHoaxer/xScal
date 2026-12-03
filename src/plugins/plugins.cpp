@@ -7,6 +7,8 @@
 #include "config/target_profile.hpp"
 #include "platform/diagnostics.hpp"
 #include "platform/win32_file.hpp"
+#include "modules/core/frame_timing.hpp"
+#include "modules/framegen/framegen_pack.hpp"
 #include "plugins/plugin_signature.hpp"
 #include "sync/proto_sync_interface.hpp"
 
@@ -642,6 +644,11 @@ HRESULT WINAPI CreateDeviceAndSwapChain(
             immediateContext);
     inPluginCall = false;
     LogDeviceCreationResult("D3D11CreateDeviceAndSwapChain", result);
+    if (SUCCEEDED(result) && swapChain != nullptr && device != nullptr) {
+        modules::AttachPerfCounters(*swapChain, *device,
+            immediateContext != nullptr ? *immediateContext : nullptr,
+            pluginCreateDeviceAndSwapChain != nullptr);
+    }
     return result;
 }
 
@@ -1456,6 +1463,11 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
             DiagnosticLogImmediate(
                 "xScal plugins: the game does not import _initterm_e; "
                 "plugins load while the game starts");
+        // The Frame Generation module loads first, so it is the graphics
+        // provider and an old Fallout76_DLSSFrameGen.dll left in Plugins is
+        // rejected as a duplicate module ID.
+        const std::wstring framegenPath = modules::framegen::ExtractPack();
+        if (!framegenPath.empty()) LoadModule(framegenPath);
         const std::wstring directory(searchPath.c_str(), searchPath.length - 5);
         std::vector<std::wstring> paths;
         WIN32_FIND_DATAW file{};
@@ -1530,14 +1542,19 @@ void InstallCreationHooks(HMODULE executable, bool (*initialize)() noexcept) noe
     if (!platform::ResolveExecutableRelativePath(L"Data\\XSCAL\\Plugins\\*.dll", searchPath)) return;
     WIN32_FIND_DATAW file{};
     const HANDLE search = ::FindFirstFileW(searchPath.c_str(), &file);
-    if (search == INVALID_HANDLE_VALUE) return;
-    do {
-        if (IsPluginFile(file)) {
-            hasCandidates = true;
-            break;
-        }
-    } while (::FindNextFileW(search, &file));
-    (void)::FindClose(search);
+    // if (search == INVALID_HANDLE_VALUE) return;
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (IsPluginFile(file)) {
+                hasCandidates = true;
+                break;
+            }
+        } while (::FindNextFileW(search, &file));
+        (void)::FindClose(search);
+    }
+    // The Frame Generation module needs the D3D11 creation hooks too; its DLL
+    // exists only after LoadModules extracts Framegen.Pack2.
+    if (!hasCandidates) hasCandidates = modules::framegen::PackExists();
     if (!hasCandidates) return;
     HMODULE pinned{};
     if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -1633,6 +1650,59 @@ bool DispatchScaleform(
         }
     }
     return false;
+}
+
+std::vector<XScalPluginOptionV2> ReadModuleOptions(std::string_view moduleId) {
+    std::vector<XScalPluginOptionV2> options;
+    if (inPluginCall) return options;
+    Load();
+    for (const auto& module : modules) {
+        if (!module.active || moduleId != module.descriptor.id) continue;
+        inPluginCall = true;
+        try {
+            ForEachPluginOption(module, [&](const XScalPluginOptionV2& option) {
+                options.push_back(option);
+                return true;
+            });
+        } catch (...) {
+            inPluginCall = false;
+            throw;
+        }
+        inPluginCall = false;
+        break;
+    }
+    return options;
+}
+
+bool SetModuleOption(std::string_view moduleId, std::string_view optionId, double value) noexcept {
+    char id[XSCAL_PLUGIN_OPTION_ID_CAPACITY]{};
+    if (inPluginCall || !std::isfinite(value) || optionId.empty() || optionId.size() >= sizeof(id))
+        return false;
+    std::memcpy(id, optionId.data(), optionId.size());
+    Load();
+    for (const auto& module : modules) {
+        if (!module.active || moduleId != module.descriptor.id) continue;
+        bool applied = false;
+        inPluginCall = true;
+        if (module.optionsV2 != nullptr) {
+            applied = CallPluginSetOptionV2(*module.optionsV2, id, value, module.descriptor.name) != 0;
+        } else if (module.options != nullptr) {
+            applied = CallPluginSetOption(*module.options, id, value != 0.0 ? 1 : 0,
+                module.descriptor.name) != 0;
+        }
+        inPluginCall = false;
+        return applied;
+    }
+    return false;
+}
+
+FARPROC FindModuleExport(std::string_view moduleId, const char* name) noexcept {
+    Load();
+    for (const auto& module : modules) {
+        if (module.active && moduleId == module.descriptor.id)
+            return ::GetProcAddress(module.library, name);
+    }
+    return nullptr;
 }
 
 std::size_t ModuleCount() noexcept {

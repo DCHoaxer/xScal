@@ -15,6 +15,7 @@
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
 #include "modules/core/logo_animation.hpp"
+#include "modules/core/perf_panel.hpp"
 #include "modules/core/plugin_settings_menu.hpp"
 #include "plugins/plugins.hpp"
 #include "sync/proto_sync.hpp"
@@ -891,6 +892,10 @@ VtableHookStatus Runtime::Initialize(
         }
         if (gamepadFilterStatus == VtableHookStatus::Installed) {
             (void)gamepadInputFilter_.ForwardGamepads();
+            if (gamepadInputFilter_.ReadEmptyIndicesFromXInput14()) {
+                DiagnosticLog(
+                    "xScal GamepadInputFilter: empty XInput indices are read from xinput1_4");
+            }
             if (profile.scePadBluetoothFlagOffset != 0) {
                 (void)gamepadInputFilter_.EnableScePadBluetooth(
                     moduleBase + profile.scePadBluetoothFlagOffset);
@@ -923,6 +928,7 @@ VtableHookStatus Runtime::Initialize(
                 ? "Enabled"
                 : "Disabled");
         xscalPriority_.Load();
+        modules::InstallPerfPanel(inputState_);
     } else {
         chat::SetChatInterfaceSession(nullptr);
         chatSession_.Stop();
@@ -1085,6 +1091,7 @@ VtableHookStatus InitializeCurrentProcess(
             movieapi::Interface(), movieapi::InterfaceV1());
         modules::InstallPluginSettingsMenu();
         modules::InstallLogoAnimation();
+        modules::SetPerfPanelGameVersion(found);
     }
     StartBackgroundJob(platform, std::move(job));
     return status;

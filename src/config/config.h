@@ -13,7 +13,7 @@ struct XScalVersion final {
     std::uint8_t patch;
 };
 
-inline constexpr XScalVersion kXScalVersion{0, 5, 39};
+inline constexpr XScalVersion kXScalVersion{0, 6, 40};
 
 inline constexpr std::size_t kMaximumScaleformComponentPaths = 16;
 inline constexpr std::size_t kMaximumScaleformComponentPathLength = 255;
@@ -44,6 +44,22 @@ struct ChatConfig final {
 
 struct ProtoSyncConfig final {
     bool enabled{true};
+};
+
+enum class PerfPanelCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+};
+
+struct PerfPanelConfig final {
+    bool enabled{true};
+    // Virtual key code; VK_OEM_3 is the ~ key on US layouts.
+    std::uint8_t key{0xC0};
+    bool visible{false};
+    PerfPanelCorner corner{PerfPanelCorner::TopLeft};
+    bool vramByKind{true};
 };
 
 // Default ini address library values, can be overridden by the user in the xscal.ini file
@@ -80,12 +96,16 @@ struct RuntimeConfig final {
     AddressLibraryConfig addressLibrary{};
     XScalPriorityConfig xscalPriority{};
     ScaleformConfig scaleform{};
+    PerfPanelConfig perfPanel{};
     bool loadedFromIni{};
 };
 
 [[nodiscard]] bool ApplyXScalIni(
     std::string_view contents,
     RuntimeConfig& config) noexcept;
+[[nodiscard]] bool ReadPerfPanelCorner(
+    std::string_view value,
+    PerfPanelCorner& corner) noexcept;
 [[nodiscard]] const RuntimeConfig& GetRuntimeConfig() noexcept;
 
 }

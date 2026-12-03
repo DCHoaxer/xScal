@@ -89,6 +89,7 @@ set(XSCAL_CORE_SOURCES
     src/platform/rtti_vtables.cpp
     src/platform/win32_file.cpp
     src/plugins/plugins.cpp
+    src/modules/framegen/framegen_pack.cpp
     src/plugins/plugin_signature.cpp
     src/hook/movie_root_hook.cpp
     src/hook/movie_root_router.cpp
@@ -97,8 +98,14 @@ set(XSCAL_CORE_SOURCES
     src/input/xinput_hook.cpp
     src/modules/core/core_module.cpp
     src/modules/core/credits_music.cpp
+    src/modules/core/embedded_swf.cpp
+    src/modules/core/frame_timing.cpp
+    src/modules/core/game_font.cpp
     src/modules/core/game_language.cpp
     src/modules/core/logo_animation.cpp
+    src/modules/core/memory_counters.cpp
+    src/modules/core/perf_panel.cpp
+    src/modules/core/perf_panel_paint.cpp
     src/modules/core/plugin_settings_menu.cpp
     src/modules/xscal_priority/xscal_priority.cpp
     src/platform/windows_memory.cpp

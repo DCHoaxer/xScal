@@ -89,6 +89,28 @@ Code: [`src/chat/`](src/chat/), with the connection in
 [`src/chat/relay_connection.cpp`](src/chat/relay_connection.cpp) and the
 exact messages in [`src/chat/relay_protocol.cpp`](src/chat/relay_protocol.cpp).
 
+## Performance panel
+
+`~` shows a panel over the game, on every screen including menus, with FPS, frame time (average and 1 % low), the
+game's CPU use, RAM, VRAM, four 60-second graphs and two bars: the frame split
+into CPU work and Present wait, and VRAM by resource kind. `Shift+~` turns
+inspect mode on: the mouse moves the panel's cursor instead of the camera, and
+the part under the cursor is named with its size. Esc leaves inspect mode.
+
+The numbers come from hooks on the game's swap chain `Present` and on the
+D3D11 device's resource creation calls. The panel is painted with GDI twice a
+second and copied onto each presented frame before `Present`. FPS counts the frames the game
+presents; when a frame generation plugin made the device, more frames reach
+the screen than shown. "GPU span" is the GPU time from one Present to the
+next, idle time included, not the GPU's busy time. VRAM by kind is computed
+from resource descriptions and leaves the difference to the driver's total
+under "Other".
+
+Settings are in the `[PerfPanel]` section of `xscal.ini`. Code: [`src/modules/core/perf_panel.cpp`](src/modules/core/perf_panel.cpp),
+[`frame_timing.cpp`](src/modules/core/frame_timing.cpp),
+[`memory_counters.cpp`](src/modules/core/memory_counters.cpp) and
+[`perf_panel_paint.cpp`](src/modules/core/perf_panel_paint.cpp).
+
 ## Source layout
 
 - `src/address`: Address library loading

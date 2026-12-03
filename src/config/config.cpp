@@ -8,6 +8,7 @@
 #include <array>
 #include <charconv>
 #include <string>
+#include <utility>
 
 namespace sf::config {
 namespace {
@@ -21,6 +22,7 @@ enum class IniSection {
     ProtoSync,
     Scaleform,
     XScalPriority,
+    PerfPanel,
 };
 
 struct IniSectionName final {
@@ -34,6 +36,7 @@ constexpr std::array kIniSectionNames{
     IniSectionName{IniSection::ProtoSync, "ProtoSync"},
     IniSectionName{IniSection::Scaleform, "Scaleform"},
     IniSectionName{IniSection::XScalPriority, "xScalPriority"},
+    IniSectionName{IniSection::PerfPanel, "PerfPanel"},
 };
 
 [[nodiscard]] constexpr bool IsSpace(char character) noexcept {
@@ -168,6 +171,48 @@ void LogInvalidSetting(
     return false;
 }
 
+// Accepts "0xC0" or "192". Zero is refused because InputState ignores key 0.
+[[nodiscard]] bool ReadVirtualKey(
+    std::string_view value,
+    std::uint8_t& result) noexcept {
+    int base = 10;
+    if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+        value.remove_prefix(2);
+        base = 16;
+    }
+    unsigned int parsed{};
+    const auto [end, error] = std::from_chars(
+        value.data(), value.data() + value.size(), parsed, base);
+    if (error != std::errc{} || end != value.data() + value.size() ||
+        parsed == 0 || parsed > 0xFF) {
+        return false;
+    }
+    result = static_cast<std::uint8_t>(parsed);
+    return true;
+}
+
+[[nodiscard]] bool ApplyPerfPanelSetting(
+    std::string_view name,
+    std::string_view value,
+    PerfPanelConfig& config) noexcept {
+    if (EqualsIgnoreCase(name, "enabled")) {
+        return ReadBoolean(value, config.enabled);
+    }
+    if (EqualsIgnoreCase(name, "key")) {
+        return ReadVirtualKey(value, config.key);
+    }
+    if (EqualsIgnoreCase(name, "visible")) {
+        return ReadBoolean(value, config.visible);
+    }
+    if (EqualsIgnoreCase(name, "corner")) {
+        return ReadPerfPanelCorner(value, config.corner);
+    }
+    if (EqualsIgnoreCase(name, "vramByKind")) {
+        return ReadBoolean(value, config.vramByKind);
+    }
+    return false;
+}
+
 [[nodiscard]] bool IsScaleformComponentPath(
     std::string_view value) noexcept {
     constexpr std::array<std::string_view, 3> roots{
@@ -228,6 +273,24 @@ void LogInvalidSetting(
     return true;
 }
 
+}
+
+bool ReadPerfPanelCorner(
+    std::string_view value,
+    PerfPanelCorner& corner) noexcept {
+    constexpr std::array<std::pair<std::string_view, PerfPanelCorner>, 4> names{{
+        {"topLeft", PerfPanelCorner::TopLeft},
+        {"topRight", PerfPanelCorner::TopRight},
+        {"bottomLeft", PerfPanelCorner::BottomLeft},
+        {"bottomRight", PerfPanelCorner::BottomRight},
+    }};
+    for (const auto& [name, candidate] : names) {
+        if (EqualsIgnoreCase(value, name)) {
+            corner = candidate;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ApplyXScalIni(
@@ -301,6 +364,9 @@ bool ApplyXScalIni(
             } else if (section == IniSection::Scaleform) {
                 applied = ApplyScaleformSetting(
                     name, value, config.scaleform);
+            } else if (section == IniSection::PerfPanel) {
+                applied = ApplyPerfPanelSetting(
+                    name, value, config.perfPanel);
             } else {
                 applied = ApplyXScalPrioritySetting(
                     name, value, config.xscalPriority);

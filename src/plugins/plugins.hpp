@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
+struct XScalPluginOptionV2;
 struct XScalScaleformValue;
 struct XScalAddressLibraryV1;
 struct XScalScaleformMovieV1;
@@ -49,6 +51,15 @@ void Load() noexcept;
 [[nodiscard]] const char* ActiveModuleName(std::size_t index) noexcept;
 // Display name of the game store build set by SetTargetKind.
 [[nodiscard]] const char* PlatformName() noexcept;
+// Options of the active module whose ID is moduleId, as version 2 options.
+// Empty when the module is not loaded or lists no options.
+[[nodiscard]] std::vector<XScalPluginOptionV2> ReadModuleOptions(std::string_view moduleId);
+// Passes value to an option of the active module whose ID is moduleId: 0 or 1
+// for a toggle, the choice index, or the number. True when the module applied it.
+[[nodiscard]] bool SetModuleOption(
+    std::string_view moduleId, std::string_view optionId, double value) noexcept;
+// An export of the active module whose ID is moduleId, or null.
+[[nodiscard]] FARPROC FindModuleExport(std::string_view moduleId, const char* name) noexcept;
 [[nodiscard]] bool DispatchScaleform(
     std::string_view name,
     const XScalScaleformValue* arguments,

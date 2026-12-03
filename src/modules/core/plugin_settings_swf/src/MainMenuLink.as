@@ -127,8 +127,9 @@ package
          }
       }
 
-      // The game shows the main list's hints while that list is active, so the hint needs no visibility
-      // handling of its own.
+      // The game shows the main list's hints while that list is active. Photo mode keeps the pause menu
+      // open with isHidden set: the game then hides MainList and turns off its own hints, but the button
+      // bar stays on screen, so the hint follows MainList.visible.
       private function addCreditsHint(mainList:*) : void
       {
          var hintList:* = mainList.MenuList_mc;
@@ -136,6 +137,11 @@ package
          {
             var hintClass:Class = getDefinitionByName("Shared.AS3.BSButtonHintData") as Class;
             this.creditsHint = new hintClass(this.creditsHintText,"X","PSN_X","Xenon_X",1,this.onCreditsHintClicked);
+         }
+         var shown:Boolean = mainList.visible == true;
+         if(this.creditsHint.ButtonVisible != shown)
+         {
+            this.creditsHint.ButtonVisible = shown;
          }
          if(!hintList.HasButtonHintData(this.creditsHint))
          {
