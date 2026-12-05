@@ -124,6 +124,10 @@ public:
     // Draws the tab row marked; Left and Right then switch pages.
     void SetTabsSelected(bool selected) noexcept;
 
+    // The next Paint draws only the one-line overlay strip: FPS, frame time,
+    // CPU, GPU, VRAM and RAM.
+    void SetCompact(bool compact) noexcept;
+
     // Adds one sample to the graph history and keeps it for the next Paint.
     void AddSample(const PanelNumbers& numbers) noexcept;
 

@@ -44,6 +44,8 @@ constexpr std::uint32_t kSuppressFrames = 120;
 constexpr std::size_t kFrameBufferSize = 1023;
 // The module whose options the frame section lists in inspect mode.
 constexpr std::string_view kFrameGenerationModule = "fallout76_dlss_frame_gen";
+// The XSCAL tab's own row, listed before the Frame Generation options.
+constexpr char kOverlayOptionId[] = "xScal.Overlay";
 
 // Interval of the primary display's refresh, 0 when unknown.
 [[nodiscard]] double ReadRefreshIntervalMs() noexcept {
@@ -99,6 +101,8 @@ struct PanelState final {
     std::vector<std::uint8_t> packed;
 
     bool shown{};
+    // The one-line strip shown while the panel is closed.
+    bool overlay{};
     bool inspecting{};
     bool keyWasDown{};
     bool escapeWasDown{};
@@ -201,11 +205,24 @@ PanelState* panel{};
     }
 }
 
-// Reads the options again and hands them to the painter. Without
-// Framegen.Pack2 the module is not loaded and the frame section shows none.
+// The FPS OVERLAY row, as a toggle option.
+[[nodiscard]] XScalPluginOptionV2 OverlayOption(bool on) noexcept {
+    XScalPluginOptionV2 option{};
+    std::memcpy(option.id, kOverlayOptionId, sizeof(kOverlayOptionId));
+    std::memcpy(option.group, "xScal", sizeof("xScal"));
+    std::memcpy(option.label, "FPS overlay", sizeof("FPS overlay"));
+    option.type = XSCAL_PLUGIN_OPTION_TOGGLE;
+    option.value = on ? 1.0 : 0.0;
+    return option;
+}
+
+// Reads the options again and hands them to the painter: the FPS OVERLAY row,
+// then the Frame Generation options. Without Framegen.Pack2 the module is not
+// loaded and only the first row is listed.
 void ReadSettings(PanelState& state) noexcept {
     try {
         state.options = plugins::ReadModuleOptions(kFrameGenerationModule);
+        state.options.insert(state.options.begin(), OverlayOption(state.overlay));
         std::vector<PanelSetting> rows;
         rows.reserve(state.options.size());
         for (const XScalPluginOptionV2& option : state.options) {
@@ -233,6 +250,13 @@ void ChangeSelected(PanelState& state, int direction) noexcept {
         return;
     const XScalPluginOptionV2& option = state.options[state.selected];
     const std::string_view id(option.id, strnlen(option.id, sizeof(option.id)));
+    if (id == kOverlayOptionId) {
+        state.overlay = !state.overlay;
+        if (!config::SavePerfPanelOverlay(state.overlay))
+            DiagnosticLog("xScal perf panel: the overlay change is not saved in xscal.ini");
+        ReadSettings(state);
+        return;
+    }
     if (!plugins::SetModuleOption(kFrameGenerationModule, id, NextValue(option, direction)))
         DiagnosticLogFormat("xScal perf panel: %.*s refused the new value of %.*s",
             static_cast<int>(kFrameGenerationModule.size()), kFrameGenerationModule.data(),
@@ -905,6 +929,8 @@ void CopyOntoBackBuffer(
     if (desc.Format != state.picture.format) {
         state.needsPaint = true;
     }
+    // The full panel while it is shown, the overlay strip otherwise.
+    state.painter.SetCompact(!state.shown);
     PaintIfNeeded(state, desc.Format);
     if (!MakePictureIfMissing(state, device, desc.Format)) {
         backBuffer->Release();
@@ -959,6 +985,7 @@ void InstallPerfPanel(InputState& input) noexcept {
     static PanelState state;
     state.input = &input;
     state.shown = settings.visible;
+    state.overlay = settings.overlay;
     state.painter.SetTabsSelected(state.tabsSelected);
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -1002,7 +1029,8 @@ void DrawPerfPanel(
     }
     ReadKeys(*panel);
     TakeSampleIfDue(*panel);
-    if (panel->shown) {
+    // if (panel->shown) {
+    if (panel->shown || panel->overlay) {
         CopyOntoBackBuffer(*panel, swapChain, device, context);
     }
 }

@@ -210,6 +210,9 @@ void LogInvalidSetting(
     if (EqualsIgnoreCase(name, "vramByKind")) {
         return ReadBoolean(value, config.vramByKind);
     }
+    if (EqualsIgnoreCase(name, "overlay")) {
+        return ReadBoolean(value, config.overlay);
+    }
     return false;
 }
 
@@ -411,6 +414,91 @@ RuntimeConfig LoadRuntimeConfig() noexcept {
     config.loadedFromIni = true;
     (void)ApplyXScalIni(contents, config);
     return config;
+}
+
+namespace {
+
+// The line without its line end and the spaces and tabs at both ends.
+[[nodiscard]] std::string_view TrimmedLine(std::string_view line) noexcept {
+    while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+        line.remove_prefix(1);
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t' ||
+        line.back() == '\r' || line.back() == '\n'))
+        line.remove_suffix(1);
+    return line;
+}
+
+}  // namespace
+
+std::string WithPerfPanelOverlay(std::string_view text, bool on) {
+    const std::string setting = on ? "overlay=true" : "overlay=false";
+    const std::string_view newline = text.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
+    std::string out;
+    out.reserve(text.size() + setting.size() + 16);
+    bool inSection = false;
+    bool written = false;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        std::size_t end = text.find('\n', start);
+        end = end == std::string_view::npos ? text.size() : end + 1;
+        const std::string_view line = text.substr(start, end - start);
+        const std::string_view trimmed = TrimmedLine(line);
+        start = end;
+        if (!trimmed.empty() && trimmed.front() == '[') {
+            inSection = EqualsIgnoreCase(trimmed, "[PerfPanel]");
+            out += line;
+            if (inSection && !written) {
+                if (out.back() != '\n')
+                    out += newline;
+                // The new line goes right under the heading; an overlay line
+                // further down in the section is dropped below.
+                out += setting;
+                out += newline;
+                written = true;
+            }
+            continue;
+        }
+        if (inSection) {
+            const std::size_t equals = trimmed.find('=');
+            if (equals != std::string_view::npos &&
+                EqualsIgnoreCase(TrimmedLine(trimmed.substr(0, equals)), "overlay")) {
+                continue;
+            }
+        }
+        out += line;
+    }
+    if (!written) {
+        if (!out.empty() && out.back() != '\n')
+            out += newline;
+        out += "[PerfPanel]";
+        out += newline;
+        out += setting;
+        out += newline;
+    }
+    return out;
+}
+
+bool SavePerfPanelOverlay(bool on) noexcept {
+    platform::ExecutableRelativePath path;
+    if (!platform::ResolveExecutableRelativePath(L"xscal.ini", path)) {
+        return false;
+    }
+    try {
+        std::string contents;
+        // A missing ini is made with only the new section.
+        if (!platform::ReadBoundedFile(path, kMaximumIniSize, contents) &&
+            platform::QueryFilePresence(path) != platform::FilePresence::Missing) {
+            DiagnosticLog("xScal config: could not read xscal.ini to save the overlay");
+            return false;
+        }
+        if (!platform::WriteFileAtomically(path, WithPerfPanelOverlay(contents, on))) {
+            DiagnosticLog("xScal config: could not save the overlay to xscal.ini");
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+    return true;
 }
 
 const RuntimeConfig& GetRuntimeConfig() noexcept {

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace sf::config {
@@ -60,6 +61,9 @@ struct PerfPanelConfig final {
     bool visible{false};
     PerfPanelCorner corner{PerfPanelCorner::TopLeft};
     bool vramByKind{true};
+    // A one-line FPS, CPU, GPU and memory strip shown while the panel is
+    // closed. The panel's FPS OVERLAY row switches it and saves it here.
+    bool overlay{false};
 };
 
 // Default ini address library values, can be overridden by the user in the xscal.ini file
@@ -107,5 +111,14 @@ struct RuntimeConfig final {
     std::string_view value,
     PerfPanelCorner& corner) noexcept;
 [[nodiscard]] const RuntimeConfig& GetRuntimeConfig() noexcept;
+
+// Writes overlay=true or overlay=false into the [PerfPanel] section of
+// xscal.ini: the existing overlay line is replaced, or a new one is put under
+// the section heading; a missing section is added at the end. Every other
+// line is kept as it was. Returns false when the file could not be written.
+[[nodiscard]] bool SavePerfPanelOverlay(bool on) noexcept;
+
+// The ini text SavePerfPanelOverlay writes for the text it read.
+[[nodiscard]] std::string WithPerfPanelOverlay(std::string_view text, bool on);
 
 }

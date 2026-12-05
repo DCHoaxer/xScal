@@ -897,6 +897,15 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
     return row;
 }
 
+// One reading of the overlay strip. widest is the longest text value can
+// take, so the strip keeps its width and the readings do not move.
+struct StripItem final {
+    std::string label;
+    std::string value;
+    std::string widest;
+    Rgb color{};
+};
+
 [[nodiscard]] Row pluginRow(const PanelPlugin& plugin, const Palette& palette) {
     Row row = plugin.enabled ? metric(plugin.name, "ON", palette.header, true)
                              : metric(plugin.name, "OFF", palette.muted);
@@ -912,6 +921,8 @@ struct PanelPainter::State {
     std::array<std::vector<float>, kGraphCount> history;
     // The newest reading of each graph, shown in its corner.
     std::array<std::string, kGraphCount> graphValues;
+    bool compact{};
+    std::vector<StripItem> strip;
     std::vector<Row> fpsRows;
     std::vector<Row> below;
     Row footer;
@@ -970,6 +981,10 @@ void PanelPainter::SetTabsSelected(bool selected) noexcept {
     state_->tabsSelected = selected;
 }
 
+void PanelPainter::SetCompact(bool compact) noexcept {
+    state_->compact = compact;
+}
+
 void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
     State& s = *state_;
 
@@ -995,6 +1010,25 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
         n.vramBudgetBytes > 0
             ? format("%.0f%%", graphRatio(n.vramUsedBytes, n.vramBudgetBytes) * 100.0)
             : std::string("N/A")};
+
+    {
+        const Palette& p = s.canvas.palette();
+        const bool output = n.frameGenerationOn && n.outputFps >= 0.0;
+        const bool vramNearBudget = n.vramBudgetBytes > 0 &&
+            static_cast<double>(n.vramUsedBytes) > static_cast<double>(n.vramBudgetBytes) * 0.85;
+        s.strip = {
+            StripItem{"FPS",
+                output ? format("%.0f / %.0f", n.fps, n.outputFps) : format("%.0f", n.fps),
+                output ? "888 / 888" : "888", p.header},
+            StripItem{"", format("%.1f MS", n.frameAverageMs), "88.8 MS", p.text},
+            StripItem{"CPU", n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : "N/A", "100%",
+                p.text},
+            StripItem{"GPU", n.gpuSpanMs >= 0.0 ? format("%.1f MS", n.gpuSpanMs) : "N/A", "88.8 MS",
+                p.text},
+            StripItem{"VRAM", format("%.1f GB", toGb(n.vramUsedBytes)), "88.8 GB",
+                vramNearBudget ? theme::kCoral : p.text},
+            StripItem{"RAM", format("%.1f GB", toGb(n.ramPrivateBytes)), "88.8 GB", p.text}};
+    }
 
     std::vector<Row> groupFps;
     // FPS large with the frame time on the right. With Frame Generation on,
@@ -1099,6 +1133,52 @@ bool PanelPainter::Paint(
     const std::uint32_t pct = uiScale(outputHeight);
     const Measures m = measuresFor(pct);
     const BoxSize box = boxSizeFor(pct);
+
+    if (s.compact) {
+        // One line: each label in the muted colour, then its value right-
+        // aligned in room for its widest text, with no border.
+        const std::uint32_t lp = layoutScale(pct);
+        const Face label{m.face, false};
+        const Face value{m.face, true};
+        const std::uint32_t pad = scaled(7, lp);
+        const std::uint32_t gap = scaled(12, lp);
+        const int space = s.canvas.textWidth(" ", label);
+        std::uint32_t across = pad;
+        std::vector<std::uint32_t> rooms;
+        for (const StripItem& item : s.strip) {
+            const int labelWidth = item.label.empty() ? 0 : s.canvas.textWidth(item.label.c_str(), label) + space;
+            const int room = std::max(s.canvas.textWidth(item.widest.c_str(), value),
+                s.canvas.textWidth(item.value.c_str(), value));
+            rooms.push_back(static_cast<std::uint32_t>(std::max(room, 0)));
+            across += static_cast<std::uint32_t>(std::max(labelWidth, 0)) + rooms.back() + gap;
+        }
+        across = across - gap + pad;
+        const std::uint32_t high = scaled(20, lp);
+        if (!s.canvas.resize(across, high))
+            return false;
+        Canvas& c = s.canvas;
+        c.clear(c.palette().background);
+        // A thin line in the header colour under the strip.
+        c.fillRect(0, high - 1, across, high, c.palette().divider);
+        const int top = static_cast<int>((high - m.face) / 2) - 1;
+        const int shade = shadowOffset(pct);
+        int x = static_cast<int>(pad);
+        for (std::size_t i = 0; i < s.strip.size(); ++i) {
+            const StripItem& item = s.strip[i];
+            if (!item.label.empty()) {
+                c.text(x, top, item.label.c_str(), label, c.palette().muted, shade);
+                x += c.textWidth(item.label.c_str(), label) + space;
+            }
+            x += static_cast<int>(rooms[i]);
+            c.textRight(x, top, item.value.c_str(), value, item.color, shade);
+            x += static_cast<int>(gap);
+        }
+        s.box = PanelRect{0, 0, across, high};
+        s.pct = pct;
+        s.drawnHeight = high;
+        s.borderLine = 0;
+        return true;
+    }
     if (!s.canvas.resize(box.width, box.height))
         return false;
 

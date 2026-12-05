@@ -95,6 +95,9 @@ exact messages in [`src/chat/relay_protocol.cpp`](src/chat/relay_protocol.cpp).
 `Shift+~` lets the mouse point at parts of the bars to see their names and
 sizes. With `Framegen.Pack2` installed, the panel also lists the Frame
 Generation options: Up and Down select one, Left and Right change it.
+The FPS OVERLAY row on the same tab turns on a thin one-line strip with FPS,
+frame time, CPU, GPU time, VRAM and RAM that stays on screen while the panel
+is closed.
 Settings are in the `[PerfPanel]` section of `xscal.ini`.
 
 ## Source layout
