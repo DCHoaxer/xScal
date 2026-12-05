@@ -277,9 +277,11 @@ void CallReleaseGameArray(
 [[nodiscard]] bool ReadItemKind(
     const config::NativePipBoyInventoryProfile& layout,
     std::uintptr_t form,
+    std::uint8_t& formType,
     bool& weapon,
     bool& armor) noexcept {
-    std::uint8_t formType{};
+    // std::uint8_t formType{};
+    formType = 0;
     weapon = false;
     armor = false;
     if (!ReadField(form, layout.formTypeOffset, formType)) {
@@ -749,7 +751,9 @@ using IsFormTaggedForSearch = bool(__fastcall*)(void* tagList, void* form);
             !CallGetItemUnitWeight(runtime.getItemUnitWeight, item, entry.weight) ||
             !CallGetItemValue(runtime.getItemValue, item, entry.value) ||
             !ReadItemDetails(runtime, tagList, list, item, form, entry) ||
-            !ReadItemKind(layout, form, entry.weapon, entry.armor) ||
+            // !ReadItemKind(layout, form, entry.weapon, entry.armor) ||
+            !ReadItemKind(
+                layout, form, entry.formType, entry.weapon, entry.armor) ||
             (entry.weapon &&
              !ReadWeaponStats(runtime, player, item, form, entry))) {
             continue;
@@ -811,6 +815,7 @@ using IsFormTaggedForSearch = bool(__fastcall*)(void* tagList, void* form);
         !appendInteger(R"(,"value":)", item.value) ||
         !appendInteger(R"(,"equipState":)", item.equipState) ||
         !appendInteger(R"(,"filterFlag":)", item.filterFlags) ||
+        !appendInteger(R"(,"formType":)", item.formType) ||
         !appendInteger(R"(,"legendaryStars":)", item.legendaryStars) ||
         !appendInteger(R"(,"itemLevel":)", item.itemLevel) ||
         !appendInteger(R"(,"durability":)", item.durability) ||

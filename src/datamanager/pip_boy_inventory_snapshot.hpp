@@ -70,6 +70,10 @@ struct PipBoyInventoryItem final {
     std::int32_t equipState{};
     // Pip-Boy filter bitmask chosen by form type.
     std::uint32_t filterFlags{};
+    // Base form type byte (form +0x26), one below the id in the game's form
+    // type table: 0x30 MISC, 0x40 KEYM, 0x42 UTIL. Tells apart items that
+    // share a filter bit, such as repair kits (UTIL) and other misc items.
+    std::uint8_t formType{};
     std::int32_t legendaryStars{};
     // Condition as the item card shows it: current clamped at 0, maximum 100
     // when the item reports none.
