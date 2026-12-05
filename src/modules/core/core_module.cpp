@@ -147,11 +147,13 @@ void CoreModule::Update(const MovieRootContext& context) noexcept {
         return false;
     }
 
-    std::array<char, 64> buildDetails{};
+    // std::array<char, 64> buildDetails{};
+    std::array<char, 96> buildDetails{};
     const int buildDetailsLength = std::snprintf(
         buildDetails.data(),
         buildDetails.size(),
-        "(Built %s %s) %s",
+        // "(Built %s %s) %s",
+        "(Built %s %s) %s - ~ to open panel",
         build_info::kDate,
         build_info::kTime,
         plugins::PlatformName());
