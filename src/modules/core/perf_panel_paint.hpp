@@ -64,6 +64,24 @@ struct PanelSetting final {
     std::string value;
 };
 
+// One row of the Plugins or HUD Mods page: a plugin DLL in
+// Data\XSCAL\Plugins or a line of Data\hudmodloader.ini.
+struct PanelPlugin final {
+    std::string name;
+    // Loads at the next start: the DLL ends in .dll, or the line is not
+    // commented out.
+    bool enabled{};
+};
+
+// The panel shows one page at a time; the tab row at the top names both.
+enum class PanelPage {
+    Performance,
+    Plugins,
+    HudMods,
+};
+
+inline constexpr std::size_t kPanelPageCount = 3;
+
 // A part of the painted bitmap, in bitmap pixels.
 struct PanelRect final {
     std::uint32_t x{};
@@ -90,6 +108,21 @@ public:
 
     // The option row drawn marked, or nullopt for none.
     void SetSelectedSetting(std::optional<std::size_t> index) noexcept;
+
+    // The page the next Paint draws.
+    void SetPage(PanelPage page) noexcept;
+
+    // Rows of the Plugins page, in the order given.
+    void SetPlugins(std::vector<PanelPlugin> plugins) noexcept;
+
+    // Rows of the HUD Mods page, in the order of hudmodloader.ini.
+    void SetHudMods(std::vector<PanelPlugin> mods) noexcept;
+
+    // The row of the Plugins or HUD Mods page drawn marked, or nullopt for none.
+    void SetSelectedPlugin(std::optional<std::size_t> index) noexcept;
+
+    // Draws the tab row marked; Left and Right then switch pages.
+    void SetTabsSelected(bool selected) noexcept;
 
     // Adds one sample to the graph history and keeps it for the next Paint.
     void AddSample(const PanelNumbers& numbers) noexcept;

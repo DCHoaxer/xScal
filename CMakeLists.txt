@@ -102,9 +102,11 @@ set(XSCAL_CORE_SOURCES
     src/modules/core/frame_timing.cpp
     src/modules/core/game_font.cpp
     src/modules/core/game_language.cpp
+    src/modules/core/hud_mod_reload.cpp
     src/modules/core/logo_animation.cpp
     src/modules/core/memory_counters.cpp
     src/modules/core/perf_panel.cpp
+    src/modules/core/perf_panel_blend.cpp
     src/modules/core/perf_panel_paint.cpp
     src/modules/core/plugin_settings_menu.cpp
     src/modules/xscal_priority/xscal_priority.cpp

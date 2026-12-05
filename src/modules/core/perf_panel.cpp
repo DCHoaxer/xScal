@@ -4,9 +4,12 @@
 #include "config/target_profile.hpp"
 #include "input/input_state.hpp"
 #include "modules/core/frame_timing.hpp"
+#include "modules/core/hud_mod_reload.hpp"
 #include "modules/core/memory_counters.hpp"
+#include "modules/core/perf_panel_blend.hpp"
 #include "modules/core/perf_panel_paint.hpp"
 #include "platform/diagnostics.hpp"
+#include "platform/win32_file.hpp"
 #include "plugins/plugins.hpp"
 #include "xscal/plugin_api.h"
 
@@ -19,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <optional>
 #include <span>
 #include <string>
@@ -69,10 +73,29 @@ struct Picture final {
 };
 
 // All state is used only from the presenting thread.
+// A DLL in Data\XSCAL\Plugins. The loader skips names ending in
+// .dll_disabled, so turning a plugin off renames its file to that.
+struct PluginFile final {
+    // File name without .dll or .dll_disabled.
+    std::wstring name;
+    bool enabled{};
+};
+
+// A mod line of Data\hudmodloader.ini. HUD Mod Loader skips lines that start
+// with ; so turning a mod off comments its line out and keeps its place in
+// the load order.
+struct HudModLine final {
+    // Index of the line in the file.
+    std::size_t line{};
+    std::string name;
+    bool enabled{};
+};
+
 struct PanelState final {
     InputState* input{};
     PanelPainter painter;
     Picture picture;
+    PanelBlend blend;
     std::vector<std::uint8_t> packed;
 
     bool shown{};
@@ -96,7 +119,18 @@ struct PanelState final {
     std::vector<XScalPluginOptionV2> options;
     // The option the arrow keys change in inspect mode.
     std::size_t selected{};
+    PanelPage page{PanelPage::Performance};
+    // Up from the first row selects the tab row; Left and Right then switch
+    // pages instead of changing a row.
+    bool tabsSelected{true};
+    std::wstring pluginDirectory;
+    std::vector<PluginFile> plugins;
+    std::size_t selectedPlugin{};
+    std::vector<HudModLine> hudMods;
+    std::size_t selectedHudMod{};
     std::array<bool, 4> arrowWasDown{};
+    // When the held Up or Down key moves the selection again.
+    LARGE_INTEGER nextArrowRepeat{};
     bool arrowsSuppressed{};
     // Output frame counter of the Frame Generation module, read at each sample.
     std::uint64_t (__cdecl* outputFrames)() noexcept{};
@@ -104,6 +138,10 @@ struct PanelState final {
     std::uint64_t lastOutputFrames{};
     LARGE_INTEGER lastOutputSample{};
 };
+
+// Holding Up or Down moves the selection after this long, then at this interval.
+constexpr double kArrowRepeatDelayMs = 400.0;
+constexpr double kArrowRepeatIntervalMs = 80.0;
 
 // Up, Down, Left, Right.
 constexpr std::array<std::uint8_t, 4> kArrowKeys{VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
@@ -183,7 +221,7 @@ void ReadSettings(PanelState& state) noexcept {
     }
     if (state.selected >= state.options.size())
         state.selected = 0;
-    state.painter.SetSelectedSetting(state.options.empty()
+    state.painter.SetSelectedSetting(state.options.empty() || state.tabsSelected
         ? std::nullopt : std::optional<std::size_t>{state.selected});
     state.needsPaint = true;
 }
@@ -200,6 +238,344 @@ void ChangeSelected(PanelState& state, int direction) noexcept {
             static_cast<int>(kFrameGenerationModule.size()), kFrameGenerationModule.data(),
             static_cast<int>(id.size()), id.data());
     ReadSettings(state);
+}
+
+[[nodiscard]] std::string Utf8(const std::wstring& text) {
+    const int size = ::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+        nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<std::size_t>((std::max)(size, 0)), '\0');
+    if (size > 0)
+        (void)::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+            out.data(), size, nullptr, nullptr);
+    return out;
+}
+
+[[nodiscard]] bool EndsWith(const std::wstring& text, std::wstring_view end) noexcept {
+    return text.size() > end.size() &&
+        _wcsicmp(text.c_str() + text.size() - end.size(), end.data()) == 0;
+}
+
+// Lists Data\XSCAL\Plugins again and hands the rows to the painter. The
+// Frame Generation module comes from Framegen.Pack2 and is not listed.
+void ReadPlugins(PanelState& state) noexcept {
+    try {
+        if (state.pluginDirectory.empty()) {
+            platform::ExecutableRelativePath directory;
+            if (platform::ResolveExecutableRelativePath(L"Data\\XSCAL\\Plugins\\", directory))
+                state.pluginDirectory.assign(directory.c_str(), directory.length);
+        }
+        state.plugins.clear();
+        if (!state.pluginDirectory.empty()) {
+            const std::wstring pattern = state.pluginDirectory + L"*.dll*";
+            WIN32_FIND_DATAW file{};
+            const HANDLE search = ::FindFirstFileW(pattern.c_str(), &file);
+            if (search != INVALID_HANDLE_VALUE) {
+                do {
+                    if (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                        continue;
+                    const std::wstring fileName = file.cFileName;
+                    PluginFile plugin;
+                    if (EndsWith(fileName, L".dll")) {
+                        plugin.name = fileName.substr(0, fileName.size() - 4);
+                        plugin.enabled = true;
+                    } else if (EndsWith(fileName, L".dll_disabled")) {
+                        plugin.name = fileName.substr(0, fileName.size() - 13);
+                    } else {
+                        continue;
+                    }
+                    state.plugins.push_back(std::move(plugin));
+                } while (::FindNextFileW(search, &file));
+                (void)::FindClose(search);
+            }
+        }
+        std::sort(state.plugins.begin(), state.plugins.end(), [](const auto& a, const auto& b) {
+            return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+        });
+        std::vector<PanelPlugin> rows;
+        rows.reserve(state.plugins.size());
+        for (const PluginFile& plugin : state.plugins)
+            rows.push_back(PanelPlugin{Capitals(Utf8(plugin.name)), plugin.enabled});
+        state.painter.SetPlugins(std::move(rows));
+    } catch (...) {
+        state.plugins.clear();
+        state.painter.SetPlugins({});
+    }
+    if (state.selectedPlugin >= state.plugins.size())
+        state.selectedPlugin = 0;
+    if (state.page == PanelPage::Plugins)
+        state.painter.SetSelectedPlugin(state.plugins.empty() || state.tabsSelected
+            ? std::nullopt : std::optional<std::size_t>{state.selectedPlugin});
+    state.needsPaint = true;
+}
+
+// Renames the selected plugin between .dll and .dll_disabled. Windows allows
+// renaming a loaded DLL; the change takes effect at the next start.
+void ToggleSelectedPlugin(PanelState& state) noexcept {
+    if (state.selectedPlugin >= state.plugins.size())
+        return;
+    try {
+        const PluginFile& plugin = state.plugins[state.selectedPlugin];
+        const std::wstring on = state.pluginDirectory + plugin.name + L".dll";
+        const std::wstring off = on + L"_disabled";
+        const std::wstring& from = plugin.enabled ? on : off;
+        const std::wstring& to = plugin.enabled ? off : on;
+        if (!::MoveFileExW(from.c_str(), to.c_str(), 0)) {
+            DiagnosticLogFormat("xScal perf panel: could not rename '%ls' to '%ls' (%lu)",
+                from.c_str(), to.c_str(), ::GetLastError());
+        } else {
+            DiagnosticLogFormat("xScal perf panel: renamed '%ls' to '%ls'", from.c_str(), to.c_str());
+        }
+    } catch (...) {
+    }
+    ReadPlugins(state);
+}
+
+[[nodiscard]] std::string_view Trimmed(std::string_view text) noexcept {
+    // Lines from SplitLines still end in their line break.
+    constexpr std::string_view kSpace = " \t\r\n";
+    const std::size_t begin = text.find_first_not_of(kSpace);
+    if (begin == std::string_view::npos)
+        return {};
+    return text.substr(begin, text.find_last_not_of(kSpace) - begin + 1);
+}
+
+// A commented-out line counts as a turned-off mod only when it holds a single
+// SWF name, so comment text is not listed.
+[[nodiscard]] bool IsModName(std::string_view name) noexcept {
+    return !name.empty() && std::all_of(name.begin(), name.end(), [](char letter) {
+        return (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
+            (letter >= '0' && letter <= '9') || letter == '_' || letter == '-' || letter == '.';
+    });
+}
+
+// Lines of text, each keeping its own line break so the file is written back
+// with the same breaks.
+[[nodiscard]] std::vector<std::string> SplitLines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        const std::size_t end = text.find('\n', begin);
+        const std::size_t next = end == std::string::npos ? text.size() : end + 1;
+        lines.push_back(text.substr(begin, next - begin));
+        begin = next;
+    }
+    return lines;
+}
+
+[[nodiscard]] bool ReadAt(HANDLE file, std::uint64_t offset, void* buffer, std::size_t size) noexcept {
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!::SetFilePointerEx(file, position, nullptr, FILE_BEGIN))
+        return false;
+    auto* bytes = static_cast<char*>(buffer);
+    while (size > 0) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size, 1u << 30));
+        DWORD read = 0;
+        if (!::ReadFile(file, bytes, chunk, &read, nullptr) || read == 0)
+            return false;
+        bytes += read;
+        size -= read;
+    }
+    return true;
+}
+
+[[nodiscard]] std::string Lowercase(std::string_view text) {
+    std::string lower(text);
+    for (char& letter : lower) {
+        if (letter >= 'A' && letter <= 'Z')
+            letter = static_cast<char>(letter - 'A' + 'a');
+    }
+    return lower;
+}
+
+// Adds the SWFs directly under interface\ in a BA2 general archive. The
+// header is the magic BTDX, a version (u32), the type GNRL, the file count
+// (u32) and the name table offset (u64); the name table holds a u16 length and
+// the characters for each file.
+void AddArchiveSwfNames(const std::wstring& path, std::vector<std::string>& names) {
+    const HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    struct Header final {
+        char magic[4];
+        std::uint32_t version;
+        char type[4];
+        std::uint32_t fileCount;
+        std::uint64_t nameTableOffset;
+    } header{};
+    static_assert(sizeof(Header) == 24);
+    LARGE_INTEGER size{};
+    constexpr std::uint64_t kMaximumNameTable = 64u << 20;
+    std::string table;
+    if (ReadAt(file, 0, &header, sizeof(header)) && std::memcmp(header.magic, "BTDX", 4) == 0 &&
+        std::memcmp(header.type, "GNRL", 4) == 0 && ::GetFileSizeEx(file, &size) &&
+        header.nameTableOffset != 0 && header.nameTableOffset < static_cast<std::uint64_t>(size.QuadPart) &&
+        static_cast<std::uint64_t>(size.QuadPart) - header.nameTableOffset <= kMaximumNameTable) {
+        table.resize(static_cast<std::size_t>(static_cast<std::uint64_t>(size.QuadPart) - header.nameTableOffset));
+        if (!ReadAt(file, header.nameTableOffset, table.data(), table.size()))
+            table.clear();
+    }
+    (void)::CloseHandle(file);
+
+    constexpr std::string_view kFolder = "interface\\";
+    constexpr std::string_view kExtension = ".swf";
+    std::size_t position = 0;
+    for (std::uint32_t i = 0; i < header.fileCount && position + 2 <= table.size(); ++i) {
+        std::uint16_t length = 0;
+        std::memcpy(&length, table.data() + position, sizeof(length));
+        position += 2;
+        if (position + length > table.size())
+            break;
+        std::string name = Lowercase(std::string_view(table.data() + position, length));
+        position += length;
+        std::replace(name.begin(), name.end(), '/', '\\');
+        if (name.size() > kFolder.size() + kExtension.size() && name.starts_with(kFolder) &&
+            name.ends_with(kExtension) && name.find('\\', kFolder.size()) == std::string::npos)
+            names.push_back(name.substr(kFolder.size(), name.size() - kFolder.size() - kExtension.size()));
+    }
+}
+
+// Lowercase names, without .swf, of the SWFs HUD Mod Loader can load: loose
+// files in Data\Interface and the interface\ SWFs in Data\*.ba2. Made once,
+// when the HUD mods are first listed; the game opens its archives at start.
+[[nodiscard]] const std::vector<std::string>& InstalledSwfNames() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> found;
+        platform::ExecutableRelativePath data;
+        if (!platform::ResolveExecutableRelativePath(L"Data\\", data))
+            return found;
+        const std::wstring directory(data.c_str(), data.length);
+        WIN32_FIND_DATAW file{};
+        HANDLE search = ::FindFirstFileW((directory + L"*.ba2").c_str(), &file);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                    AddArchiveSwfNames(directory + file.cFileName, found);
+            } while (::FindNextFileW(search, &file));
+            (void)::FindClose(search);
+        }
+        search = ::FindFirstFileW((directory + L"Interface\\*.swf").c_str(), &file);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                    continue;
+                std::wstring name = file.cFileName;
+                name.resize(name.size() - 4);
+                found.push_back(Lowercase(Utf8(name)));
+            } while (::FindNextFileW(search, &file));
+            (void)::FindClose(search);
+        }
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        DiagnosticLogFormat("xScal perf panel: %zu interface SWFs found for the HUD mods list", found.size());
+        return found;
+    }();
+    return names;
+}
+
+[[nodiscard]] bool ReadHudModFile(
+    platform::ExecutableRelativePath& path, std::vector<std::string>& lines) noexcept {
+    try {
+        if (!platform::ResolveExecutableRelativePath(L"Data\\hudmodloader.ini", path))
+            return false;
+        std::string text;
+        if (!platform::ReadBoundedFile(path, 1u << 20, text))
+            return false;
+        lines = SplitLines(text);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Lists the mod lines of hudmodloader.ini again and hands them to the painter.
+void ReadHudMods(PanelState& state) noexcept {
+    state.hudMods.clear();
+    try {
+        platform::ExecutableRelativePath path;
+        std::vector<std::string> lines;
+        if (ReadHudModFile(path, lines)) {
+            const std::vector<std::string>& installed = InstalledSwfNames();
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                std::string_view line = Trimmed(lines[i]);
+                // Section names in brackets are skipped by HUD Mod Loader too.
+                if (line.empty() || line.front() == '[')
+                    continue;
+                const bool enabled = line.front() != ';';
+                if (!enabled)
+                    line = Trimmed(line.substr(1));
+                // A line is "Name[,loadType[,loose]]"; only the name is shown.
+                const std::string_view name = Trimmed(line.substr(0, line.find(',')));
+                if (name.empty() || (!enabled && !IsModName(name)))
+                    continue;
+                // Only mods whose SWF is installed; when nothing was found
+                // (no Data folder read), every line is listed.
+                if (!installed.empty() &&
+                    !std::binary_search(installed.begin(), installed.end(), Lowercase(name)))
+                    continue;
+                state.hudMods.push_back(HudModLine{i, std::string(name), enabled});
+            }
+        }
+        std::vector<PanelPlugin> rows;
+        rows.reserve(state.hudMods.size());
+        for (const HudModLine& mod : state.hudMods)
+            rows.push_back(PanelPlugin{Capitals(mod.name), mod.enabled});
+        state.painter.SetHudMods(std::move(rows));
+    } catch (...) {
+        state.hudMods.clear();
+        state.painter.SetHudMods({});
+    }
+    if (state.selectedHudMod >= state.hudMods.size())
+        state.selectedHudMod = 0;
+    if (state.page == PanelPage::HudMods)
+        state.painter.SetSelectedPlugin(state.hudMods.empty() || state.tabsSelected
+            ? std::nullopt : std::optional<std::size_t>{state.selectedHudMod});
+    state.needsPaint = true;
+}
+
+// Comments the selected mod's line out, or removes the ; in front of it,
+// writes hudmodloader.ini back, and loads or unloads the mod in the running HUD.
+void ToggleSelectedHudMod(PanelState& state) noexcept {
+    if (state.selectedHudMod >= state.hudMods.size())
+        return;
+    try {
+        const HudModLine& mod = state.hudMods[state.selectedHudMod];
+        platform::ExecutableRelativePath path;
+        std::vector<std::string> lines;
+        if (!ReadHudModFile(path, lines) || mod.line >= lines.size()) {
+            DiagnosticLog("xScal perf panel: could not read hudmodloader.ini");
+        } else {
+            std::string& line = lines[mod.line];
+            const std::size_t first = line.find_first_not_of(" \t");
+            if (mod.enabled)
+                line.insert(first == std::string::npos ? 0 : first, 1, ';');
+            else if (first != std::string::npos && line[first] == ';')
+                line.erase(first, 1);
+            std::string text;
+            for (const std::string& each : lines)
+                text += each;
+            if (!platform::WriteFileAtomically(path, text))
+                DiagnosticLogFormat("xScal perf panel: could not write hudmodloader.ini (%lu)",
+                    ::GetLastError());
+            else {
+                DiagnosticLogFormat("xScal perf panel: turned HUD mod '%s' %s", mod.name.c_str(),
+                    mod.enabled ? "off" : "on");
+                RequestHudRebuild();
+            }
+        }
+    } catch (...) {
+    }
+    ReadHudMods(state);
+}
+
+void SetTabsSelected(PanelState& state, bool selected) noexcept {
+    state.tabsSelected = selected;
+    state.painter.SetTabsSelected(selected);
+    ReadSettings(state);
+    ReadPlugins(state);
+    ReadHudMods(state);
 }
 
 void SetInspect(PanelState& state, bool on) noexcept {
@@ -221,11 +597,12 @@ void SetInspect(PanelState& state, bool on) noexcept {
 }
 
 // ~ toggles the panel, Shift+~ toggles inspect mode while it is shown, and
-// Esc leaves inspect mode. While the panel is shown, Up and Down select a
-// Frame Generation option in the frame section and Left and Right change it.
-// While the panel lists options, the arrows change them and do not reach the
-// game. The suppression is applied again with the toggle key's, because other
-// plugins that use the same keys can lift it.
+// Esc leaves inspect mode. While the panel is shown, Up and Down move between
+// the tab row and the rows of the open page. On the tab row Left and Right
+// switch pages; on a Frame Generation option they change it, and on a plugin
+// or HUD mod they turn it on or off. While the panel is shown the arrows do
+// not reach the game. The suppression is applied again with the toggle key's,
+// because other plugins that use the same keys can lift it.
 void SuppressArrows(PanelState& state, bool on) noexcept {
     for (const std::uint8_t arrow : kArrowKeys) {
         if (on)
@@ -243,25 +620,64 @@ void ReadArrows(PanelState& state) noexcept {
         pressed[i] = down && !state.arrowWasDown[i];
         state.arrowWasDown[i] = down;
     }
-    if (state.options.empty())
-        return;
-    const std::size_t last = state.options.size() - 1;
+    // A held Up or Down moves again after kArrowRepeatDelayMs and then every
+    // kArrowRepeatIntervalMs. Left and Right do not repeat, so holding them does
+    // not flip a plugin on and off.
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
     if (pressed[0] || pressed[1]) {
-        state.selected = pressed[0]
-            ? (state.selected == 0 ? last : state.selected - 1)
-            : (state.selected >= last ? 0 : state.selected + 1);
-        state.painter.SetSelectedSetting(state.selected);
-        state.needsPaint = true;
-    } else if (pressed[2]) {
-        ChangeSelected(state, -1);
-    } else if (pressed[3]) {
-        ChangeSelected(state, 1);
+        state.nextArrowRepeat.QuadPart =
+            now.QuadPart + static_cast<LONGLONG>(kArrowRepeatDelayMs * state.ticksPerMs);
+    } else if (state.arrowWasDown[0] != state.arrowWasDown[1] &&
+        now.QuadPart >= state.nextArrowRepeat.QuadPart) {
+        pressed[0] = state.arrowWasDown[0];
+        pressed[1] = state.arrowWasDown[1];
+        state.nextArrowRepeat.QuadPart =
+            now.QuadPart + static_cast<LONGLONG>(kArrowRepeatIntervalMs * state.ticksPerMs);
+    }
+    const PanelPage page = state.page;
+    const std::size_t count = page == PanelPage::Plugins ? state.plugins.size()
+        : page == PanelPage::HudMods ? state.hudMods.size()
+        : state.options.size();
+    std::size_t& selected = page == PanelPage::Plugins ? state.selectedPlugin
+        : page == PanelPage::HudMods ? state.selectedHudMod
+        : state.selected;
+    if (pressed[0] || pressed[1]) {
+        if (count == 0)
+            return;
+        const std::size_t last = count - 1;
+        // The tab row sits above the first row and below the last one.
+        if (state.tabsSelected) {
+            selected = pressed[0] ? last : 0;
+            SetTabsSelected(state, false);
+        } else if ((pressed[0] && selected == 0) || (pressed[1] && selected >= last)) {
+            SetTabsSelected(state, true);
+        } else {
+            selected = pressed[0] ? selected - 1 : selected + 1;
+            SetTabsSelected(state, false);
+        }
+    } else if (pressed[2] || pressed[3]) {
+        if (state.tabsSelected) {
+            // Left and Right step through the pages and wrap around.
+            const std::size_t index = static_cast<std::size_t>(page);
+            const std::size_t next = pressed[3] ? (index + 1) % kPanelPageCount
+                                                : (index + kPanelPageCount - 1) % kPanelPageCount;
+            state.page = static_cast<PanelPage>(next);
+            state.painter.SetPage(state.page);
+            SetTabsSelected(state, true);
+        } else if (page == PanelPage::Plugins) {
+            ToggleSelectedPlugin(state);
+        } else if (page == PanelPage::HudMods) {
+            ToggleSelectedHudMod(state);
+        } else {
+            ChangeSelected(state, pressed[2] ? -1 : 1);
+        }
     }
 }
 
 void ReadKeys(PanelState& state) noexcept {
     const std::uint8_t key = config::GetRuntimeConfig().perfPanel.key;
-    const bool wantArrows = state.shown && !state.options.empty();
+    const bool wantArrows = state.shown;
     if (state.framesUntilSuppress == 0) {
         (void)state.input->SuppressKey(key);
         if (wantArrows)
@@ -286,7 +702,10 @@ void ReadKeys(PanelState& state) noexcept {
         if (!state.shown) {
             SetInspect(state, false);
         } else {
-            ReadSettings(state);
+            // Each opening starts on the first tab with the tab row selected.
+            state.page = PanelPage::Performance;
+            state.painter.SetPage(state.page);
+            SetTabsSelected(state, true);
         }
         state.needsPaint = true;
     } else if (escapePressed && state.inspecting) {
@@ -393,6 +812,10 @@ void TakeSampleIfDue(PanelState& state) noexcept {
     // sample, which shows whether Frame Generation is on.
     if (state.shown)
         ReadSettings(state);
+    if (state.shown && state.page == PanelPage::Plugins)
+        ReadPlugins(state);
+    if (state.shown && state.page == PanelPage::HudMods)
+        ReadHudMods(state);
     state.painter.AddSample(TakeSample(state));
     state.needsPaint = true;
 }
@@ -440,6 +863,8 @@ void PaintIfNeeded(PanelState& state, DXGI_FORMAT format) noexcept {
     desc.Format = format;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
+    // PanelBlend reads it in a pixel shader.
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(device->CreateTexture2D(&desc, nullptr, &picture.texture))) {
         picture = {};
         return false;
@@ -514,7 +939,12 @@ void CopyOntoBackBuffer(
             section.x + (std::min)(section.width, desc.Width - x),
             section.y + (std::min)(section.height, desc.Height - y),
             1};
-        context->CopySubresourceRegion(backBuffer, 0, x, y, 0, state.picture.texture, 0, &box);
+        const std::uint32_t width = box.right - box.left;
+        const std::uint32_t height = box.bottom - box.top;
+        const bool blended = state.blend.Draw(device, context, backBuffer, state.picture.texture,
+            desc.Format, x, y, x + width, y + height, section.x, section.y);
+        if (!blended)
+            context->CopySubresourceRegion(backBuffer, 0, x, y, 0, state.picture.texture, 0, &box);
     }
     backBuffer->Release();
 }
@@ -529,6 +959,7 @@ void InstallPerfPanel(InputState& input) noexcept {
     static PanelState state;
     state.input = &input;
     state.shown = settings.visible;
+    state.painter.SetTabsSelected(state.tabsSelected);
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     state.ticksPerMs = static_cast<double>(frequency.QuadPart) / 1000.0;
@@ -548,7 +979,7 @@ void SetPerfPanelGameVersion(const config::RuntimeVersion& version) noexcept {
     }
     std::array<char, 64> game{};
     std::array<char, 32> xscal{};
-    const int gameLength = std::snprintf(game.data(), game.size(), "FALLOUT 76 %u.%u.%u.%u %s",
+    const int gameLength = std::snprintf(game.data(), game.size(), "%u.%u.%u.%u %s",
         static_cast<unsigned int>(version.major), static_cast<unsigned int>(version.minor),
         static_cast<unsigned int>(version.build), static_cast<unsigned int>(version.revision),
         plugins::PlatformName());

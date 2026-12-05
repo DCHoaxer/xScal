@@ -50,7 +50,8 @@ void AttachPerfCounters(
 
 // Copies the frames presented since the previous call into out, newest last,
 // and returns how many were copied. At most out.size() of the newest frames are
-// returned; older ones are lost. Single reader: the HUD movie's frame callback.
+// returned; older ones are lost. Single reader: the performance panel's sample
+// on the Present thread.
 [[nodiscard]] std::size_t ReadNewFrames(std::span<FrameSample> out) noexcept;
 
 // Copies the newest frames, up to out.size(), whether or not they were read

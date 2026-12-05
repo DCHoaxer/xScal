@@ -14,6 +14,7 @@
 #include "chat/chat_interface.hpp"
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
+#include "modules/core/hud_mod_reload.hpp"
 #include "modules/core/logo_animation.hpp"
 #include "modules/core/perf_panel.hpp"
 #include "modules/core/plugin_settings_menu.hpp"
@@ -1091,6 +1092,7 @@ VtableHookStatus InitializeCurrentProcess(
             movieapi::Interface(), movieapi::InterfaceV1());
         modules::InstallPluginSettingsMenu();
         modules::InstallLogoAnimation();
+        modules::InstallHudModReload();
         modules::SetPerfPanelGameVersion(found);
     }
     StartBackgroundJob(platform, std::move(job));
