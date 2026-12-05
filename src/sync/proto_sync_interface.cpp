@@ -7,6 +7,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -47,7 +48,12 @@ constexpr char kNativeOwner = 0;
             if (character < '0' || character > '9') {
                 return false;
             }
-            revision = revision * 10 + static_cast<std::uint64_t>(character - '0');
+            // revision = revision * 10 + static_cast<std::uint64_t>(character - '0');
+            const auto digit = static_cast<std::uint64_t>(character - '0');
+            if (revision > ((std::numeric_limits<std::uint64_t>::max)() - digit) / 10) {
+                return false;
+            }
+            revision = revision * 10 + digit;
         }
         return true;
     }

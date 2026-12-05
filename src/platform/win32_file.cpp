@@ -68,7 +68,13 @@ private:
     while (cursor < path.length && !IsPathSeparator(path.storage[cursor])) {
         ++cursor;
     }
-    return cursor == shareStart ? 0 : cursor;
+    // return cursor == shareStart ? 0 : cursor;
+    if (cursor == shareStart) {
+        return 0;
+    }
+    // Like the drive form, the root includes the separator after it, so
+    // EnsureParentDirectories() does not try to create \\server\share.
+    return cursor < path.length ? cursor + 1 : cursor;
 }
 
 [[nodiscard]] bool ExistingDirectory(const wchar_t* path) noexcept {

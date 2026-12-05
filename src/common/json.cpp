@@ -224,8 +224,12 @@ private:
     if (error.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) {
         return ParseErrorCode::AllocationFailure;
     }
+    // yyjson reports every bad string with one code. Its bad-encoding message
+    // says "UTF-8" on one read path and "utf-8" on the path after an escape.
     if (error.code == YYJSON_READ_ERROR_INVALID_STRING &&
-        error.msg != nullptr && std::strstr(error.msg, "UTF-8") != nullptr) {
+        error.msg != nullptr &&
+        (std::strstr(error.msg, "utf-8") != nullptr ||
+         std::strstr(error.msg, "UTF-8") != nullptr)) {
         return ParseErrorCode::InvalidUtf8;
     }
     return ParseErrorCode::InvalidSyntax;

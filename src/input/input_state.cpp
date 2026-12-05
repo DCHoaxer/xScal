@@ -803,7 +803,16 @@ bool InputState::FilterKeyboardMessage(
         return FilterSuppressedKey(message, wParam, lParam);
     }
     if (message == WM_INPUT) {
-        return IsKeyboardRawInput(lParam);
+        // A suppressed key released during the session still has to clear its
+        // consumedRawDownKeys_ bit; left set, the bit would consume the key's
+        // next make code after it is unsuppressed.
+        const bool consumed = FilterSuppressedRawInput(lParam);
+        return consumed || IsKeyboardRawInput(lParam);
+    }
+    if (message == WM_DEADCHAR || message == WM_SYSDEADCHAR) {
+        // The dead key's key-down was consumed above, so the game does not
+        // get its character message either.
+        return true;
     }
     if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
         // Bit 30 is set for auto-repeat. The repeat of a key held since before

@@ -345,7 +345,11 @@ std::uint32_t NextCodePoint(std::string_view text, std::size_t& index) noexcept 
     const std::uint8_t lead = byte(index);
     unsigned extra = 0;
     std::uint32_t value = lead;
-    if (lead >= 0xF0 && lead < 0xF8) {
+    if (lead >= 0xF8) {
+        // 0xF8-0xFF never start a UTF-8 sequence.
+        ++index;
+        return 0xFFFD;
+    } else if (lead >= 0xF0) {
         extra = 3;
         value = lead & 0x07u;
     } else if (lead >= 0xE0) {

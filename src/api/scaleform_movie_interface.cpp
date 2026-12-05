@@ -479,6 +479,17 @@ struct FunctionCall final {
     const FunctionParams* params;
 };
 
+// The registerCall() result a plugin is filling on this thread, with the text
+// of a string written into it. WritePrimitive() only stores the plugin's
+// pointer, and the SDK's Call::returns(std::string_view) points it at a buffer
+// that is destroyed when the callback returns, before CommitCallResult() reads
+// it. Calls nest when a callback runs ActionScript that calls another one.
+struct CallResultText {
+    const XScalMovieValue* result;
+    std::string text;
+};
+thread_local CallResultText* activeCallResult{};
+
 // Runs one registerCall() function. Returns false when the plugin raised an
 // exception.
 [[nodiscard]] bool RunPluginCall(
@@ -519,11 +530,15 @@ struct FunctionCall final {
         argumentCount,
         &result,
     };
+    CallResultText resultText{&result, {}};
+    CallResultText* const outerCallResult =
+        std::exchange(activeCallResult, &resultText);
     const bool completed = CallPluginCall(
         call.registration->call,
         call.registration->userData,
         &movie,
         &pluginCall);
+    activeCallResult = outerCallResult;
     if (completed && params.result != nullptr) {
         CommitCallResult(result, params.result);
         return true;
@@ -936,6 +951,17 @@ int32_t __cdecl WritePrimitive(
         case XSCAL_SCALEFORM_VALUE_STRING:
             if (value->value.stringValue == nullptr) {
                 return 0;
+            }
+            if (activeCallResult != nullptr &&
+                activeCallResult->result == result) {
+                try {
+                    activeCallResult->text = value->value.stringValue;
+                } catch (...) {
+                    return 0;
+                }
+                InitializeBorrowedScaleformString(
+                    target, activeCallResult->text.c_str());
+                return 1;
             }
             InitializeBorrowedScaleformString(target, value->value.stringValue);
             return 1;

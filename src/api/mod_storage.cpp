@@ -4,6 +4,7 @@
 #include "common/json.hpp"
 #include "platform/win32_file.hpp"
 #include "scaleform/native_handler.hpp"
+#include "scaleform/scaleform_layout.hpp"
 #include "scaleform/value.hpp"
 
 #include <algorithm>
@@ -31,6 +32,10 @@ constexpr std::size_t kMaximumJsonDepth = 64;
 // many names have a write queued or failed; saves under cached names still
 // succeed.
 constexpr std::size_t kMaximumCachedDocuments = 256;
+
+// load() returns the document as one ActionScript string, so a document that
+// save() accepts has to fit in a string result.
+static_assert(kMaximumDocumentSize <= layout::kMaxReturnStringLength);
 
 [[nodiscard]] bool IsAllowedNameCharacter(char value) noexcept {
     return (value >= 'a' && value <= 'z') ||
@@ -117,14 +122,16 @@ void InvokeOperation(
     } else if (operation == FunctionHandler::Operation::Save) {
         if (params->argumentCount == 1) {
             std::string_view document;
-            if (TryGetScaleformStringArgument(call, 0, document)) {
+            if (TryGetScaleformStringArgument(
+                    call, 0, document, kMaximumDocumentSize + 1)) {
                 result.SetBoolean(service.Save(params->movie, document));
             }
         } else if (params->argumentCount == 2) {
             std::string_view name;
             std::string_view document;
             if (TryGetScaleformStringArgument(call, 0, name) &&
-                TryGetScaleformStringArgument(call, 1, document)) {
+                TryGetScaleformStringArgument(
+                    call, 1, document, kMaximumDocumentSize + 1)) {
                 result.SetBoolean(service.Save(name, document));
             }
         }

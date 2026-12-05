@@ -185,7 +185,13 @@ bool CopyBoundedCString(
     } catch (...) {
         return false;
     }
-    return length == 0 || TryCopyBytes(value, destination.data(), length);
+    // return length == 0 || TryCopyBytes(value, destination.data(), length);
+    if (length != 0 && !TryCopyBytes(value, destination.data(), length)) {
+        // The text became unreadable after it was measured.
+        destination.clear();
+        return false;
+    }
+    return true;
 }
 
 bool ValidateVtable(

@@ -178,6 +178,18 @@ struct ScaleformCallbackDefinition final {
     return true;
 }
 
+// Reads the optional controller index at argumentIndex. A call without that
+// argument means controller 0.
+[[nodiscard]] bool TryGetControllerArgument(
+    const ScaleformCall& call,
+    std::size_t argumentIndex,
+    std::uint32_t& userIndex) noexcept {
+    userIndex = 0;
+    return call.argumentCount <= argumentIndex ||
+        TryGetUnsignedArgument(
+            call, argumentIndex, XUSER_MAX_COUNT - 1, true, userIndex);
+}
+
 [[nodiscard]] bool TryGetGamepadArguments(
     const ScaleformCall& call,
     std::uint16_t& buttons,
@@ -602,8 +614,7 @@ template <GamepadAnalogOperation kOperation>
     const ScaleformCallbackTargets& targets) noexcept {
     std::uint32_t userIndex{};
     call.result->SetBoolean(
-        TryGetUnsignedArgument(
-            call, 1, XUSER_MAX_COUNT - 1, true, userIndex) &&
+        TryGetControllerArgument(call, 1, userIndex) &&
         (targets.input.*kOperation)(userIndex));
     return true;
 }
@@ -613,8 +624,7 @@ template <GamepadAnalogOperation kOperation>
     const ScaleformCallbackTargets& targets) noexcept {
     std::uint32_t userIndex{};
     const InputState::GamepadSnapshot pad =
-        TryGetUnsignedArgument(
-            call, 1, XUSER_MAX_COUNT - 1, true, userIndex)
+        TryGetControllerArgument(call, 1, userIndex)
         ? targets.input.PollGamepad(userIndex)
         : InputState::GamepadSnapshot{};
     // SWFs call this on every poll, so the text is formatted into a stack

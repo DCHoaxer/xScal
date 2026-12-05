@@ -384,6 +384,12 @@ void SteamLobby::StartSearch() noexcept {
     pendingCall_ = requestLobbyList_(matchmaking_);
     stepTime_ = ::GetTickCount64();
     if (pendingCall_ == 0) {
+        // The merge search of a joined lobby is optional, so the lobby is
+        // kept, as it is when that search fails in FinishSearch().
+        if (step_ == Step::inLobby) {
+            DiagnosticLog("xScal protoSync: the merge search could not start");
+            return;
+        }
         RetryLater("xScal protoSync: RequestLobbyList returned no call");
         return;
     }
