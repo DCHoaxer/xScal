@@ -85,10 +85,7 @@ constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS"
 
 // Parts of the VRAM bar under this many bytes are joined into the "other" part.
 constexpr std::uint64_t kVramPieceLeast = 100ull << 20;
-// Parts of the frame bar under this many microseconds are joined likewise.
-constexpr std::uint64_t kTimePieceLeast = 500;
 constexpr Rgb kOverBackground{64, 22, 40};
-constexpr Rgb kWaitColor{125, 118, 145};
 
 constexpr std::uint32_t kPanelWidth = 264;
 // Most rows the panel can hold: normal rows, small rows, dividers.
@@ -97,7 +94,8 @@ constexpr std::uint32_t kMostRows = 21;
 constexpr std::uint32_t kMostSettingRows = 40;
 constexpr std::uint32_t kMostSmallRows = 7;
 constexpr std::uint32_t kMostDividers = 7;
-constexpr std::uint32_t kBarCount = 2;
+// constexpr std::uint32_t kBarCount = 2;
+constexpr std::uint32_t kBarCount = 1;
 constexpr std::uint32_t kSmallestText = 8;
 constexpr std::uint32_t kLeastLayoutScale = 73;
 
@@ -930,31 +928,6 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
     s.footer.isSmall = true;
 
     s.below.clear();
-    {
-        const std::uint64_t cpuUs = static_cast<std::uint64_t>(std::llround(
-            std::max(n.cpuWorkMs, 0.0) * 1e3));
-        const std::uint64_t waitUs = static_cast<std::uint64_t>(std::llround(
-            std::max(n.presentWaitMs, 0.0) * 1e3));
-        if (cpuUs + waitUs > 0) {
-            Row bar;
-            bar.kind = RowKind::Bar;
-            bar.barName = "FRAME";
-            bar.unit = Unit::Micros;
-            const std::vector<Piece> all = {
-                Piece{"CPU", "CPU WORK", cpuUs, false, 0, theme::kCyan},
-                Piece{"WAIT", "PRESENT WAIT", waitUs, false, 0, kWaitColor}};
-            bar.pieces = largestFirst(all, kTimePieceLeast, "SMALL PARTS");
-            if (n.refreshMs > 0.0) {
-                const auto refreshUs = static_cast<std::uint64_t>(std::llround(n.refreshMs * 1e3));
-                bar.mark = refreshUs;
-                bar.whole = refreshUs * 3 / 2;
-                bar.over = true;
-            } else {
-                bar.whole = cpuUs + waitUs;
-            }
-            s.below.push_back(std::move(bar));
-        }
-    }
     if (n.vramUsedBytes > 0 || n.vramBudgetBytes > 0) {
         Row bar;
         bar.kind = RowKind::Bar;
