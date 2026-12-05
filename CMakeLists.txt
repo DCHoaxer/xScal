@@ -95,6 +95,7 @@ set(XSCAL_CORE_SOURCES
     src/hook/movie_root_router.cpp
     src/input/hid_gamepad.cpp
     src/input/gamepad_suppression.cpp
+    src/input/scepad_report.cpp
     src/input/xinput_hook.cpp
     src/modules/core/core_module.cpp
     src/modules/core/credits_music.cpp

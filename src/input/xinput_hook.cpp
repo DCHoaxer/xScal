@@ -2,6 +2,7 @@
 
 #include "common/ascii_case.hpp"
 #include "input/gamepad_suppression.hpp"
+#include "input/scepad_report.hpp"
 #include "platform/diagnostics.hpp"
 #include "platform/native_access.hpp"
 #include "platform/windows_memory.hpp"
@@ -13,8 +14,12 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
+
+#include <hidsdi.h>
 
 namespace sf {
 namespace {
@@ -88,17 +93,19 @@ template <typename T>
     return {};
 }
 
-[[nodiscard]] bool IsXInputImportModule(
+constexpr std::array kXInputModuleNames{
+    std::string_view{"xinput1_4.dll"},
+    std::string_view{"xinput1_3.dll"},
+    std::string_view{"xinput9_1_0.dll"},
+    std::string_view{"xinputuap.dll"},
+};
+
+[[nodiscard]] bool IsImportModuleNamed(
     VtableHookPlatform::VirtualQueryFn virtualQuery,
     std::uintptr_t moduleBase,
     std::uint32_t imageSize,
-    std::uint32_t nameRva) noexcept {
-    constexpr std::array names{
-        std::string_view{"xinput1_4.dll"},
-        std::string_view{"xinput1_3.dll"},
-        std::string_view{"xinput9_1_0.dll"},
-        std::string_view{"xinputuap.dll"},
-    };
+    std::uint32_t nameRva,
+    std::span<const std::string_view> names) noexcept {
     return std::any_of(
         names.begin(),
         names.end(),
@@ -253,6 +260,267 @@ void RecordGameXInputResult(DWORD userIndex, DWORD status) noexcept {
     return packet.number;
 }
 
+using ReadFileFn =
+    BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+using GetOverlappedResultExFn =
+    BOOL(WINAPI*)(HANDLE, LPOVERLAPPED, LPDWORD, DWORD, BOOL);
+using HidDGetAttributesFn = BOOLEAN(__stdcall*)(HANDLE, PHIDD_ATTRIBUTES);
+
+std::atomic<ReadFileFn> activeReadFile;
+std::atomic<GetOverlappedResultExFn> activeGetOverlappedResultEx;
+std::atomic<HidDGetAttributesFn> activeHidDGetAttributes;
+
+// A HID handle Fallout's libScePad opened for a PlayStation pad. The
+// enumerator asks HidD_GetAttributes for the IDs of every handle it opens,
+// and the pad's reader thread then reads reports from it with overlapped
+// ReadFile and GetOverlappedResultEx (RE/scepad_bluetooth_controllers.md).
+// pad is written before handle is published. The pending fields are used
+// only by the pad's reader thread.
+struct ScePadDevice final {
+    std::atomic<HANDLE> handle{};
+    std::atomic<ULONGLONG> lastReadTick{};
+    PlayStationPad pad{};
+    LPOVERLAPPED pendingOverlapped{};
+    std::uint8_t* pendingBuffer{};
+    DWORD pendingSize{};
+};
+constexpr std::size_t kMaxScePadDevices = 8;
+// A pad that has read nothing for this long does not take a user index.
+// libScePad reads continuously and gives up a read after 100 ms.
+constexpr ULONGLONG kScePadIdleMs = 1'000;
+std::array<ScePadDevice, kMaxScePadDevices> scePadDevices{};
+std::mutex scePadDeviceMutex;
+
+[[nodiscard]] ScePadDevice* FindScePadDevice(HANDLE handle) noexcept {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return nullptr;
+    }
+    for (ScePadDevice& device : scePadDevices) {
+        if (device.handle.load(std::memory_order_acquire) == handle) {
+            return &device;
+        }
+    }
+    return nullptr;
+}
+
+// Adds or removes handle as a PlayStation pad after the enumerator read its
+// IDs. Closed handles are not seen, so a full list replaces the pad that read
+// least recently.
+void RecordScePadDevice(
+    HANDLE handle,
+    std::optional<PlayStationPad> pad,
+    const HIDD_ATTRIBUTES& attributes) noexcept {
+    std::scoped_lock lock{scePadDeviceMutex};
+    ScePadDevice* device = FindScePadDevice(handle);
+    if (!pad) {
+        if (device != nullptr) {
+            device->handle.store(nullptr, std::memory_order_release);
+        }
+        return;
+    }
+    if (device != nullptr) {
+        device->pad = *pad;
+        return;
+    }
+    device = &scePadDevices[0];
+    for (ScePadDevice& candidate : scePadDevices) {
+        if (candidate.handle.load(std::memory_order_acquire) == nullptr) {
+            device = &candidate;
+            break;
+        }
+        if (candidate.lastReadTick.load(std::memory_order_relaxed) <
+            device->lastReadTick.load(std::memory_order_relaxed)) {
+            device = &candidate;
+        }
+    }
+    device->handle.store(nullptr, std::memory_order_release);
+    device->pad = *pad;
+    device->pendingOverlapped = nullptr;
+    device->pendingBuffer = nullptr;
+    device->pendingSize = 0;
+    device->lastReadTick.store(::GetTickCount64(), std::memory_order_relaxed);
+    device->handle.store(handle, std::memory_order_release);
+    DiagnosticLogFormat(
+        "xScal GamepadInputFilter: libScePad opened %s %04X:%04X",
+        *pad == PlayStationPad::DualSense ? "DualSense" : "DualShock 4",
+        attributes.VendorID,
+        attributes.ProductID);
+}
+
+void ForgetScePadDevice(ScePadDevice& device) noexcept {
+    std::scoped_lock lock{scePadDeviceMutex};
+    device.handle.store(nullptr, std::memory_order_release);
+}
+
+// PlayStation pads take the indices the game's XInput leaves empty, in the
+// order libScePad opened them, like the pads Input.PollGamepad reads.
+[[nodiscard]] std::optional<std::uint32_t> FindScePadUserIndex(
+    const ScePadDevice& device,
+    ULONGLONG now) noexcept {
+    std::size_t padIndex = 0;
+    for (const ScePadDevice& other : scePadDevices) {
+        if (&other == &device) {
+            break;
+        }
+        if (other.handle.load(std::memory_order_acquire) != nullptr &&
+            now - other.lastReadTick.load(std::memory_order_relaxed) <
+                kScePadIdleMs) {
+            ++padIndex;
+        }
+    }
+    for (std::uint32_t userIndex = 0; userIndex < gameXInputConnected.size();
+         ++userIndex) {
+        if (gameXInputConnected[userIndex].load(std::memory_order_relaxed)) {
+            continue;
+        }
+        if (padIndex == 0) {
+            return userIndex;
+        }
+        --padIndex;
+    }
+    return std::nullopt;
+}
+
+// Hides suppressed buttons, and with analog suppression the sticks and
+// triggers, in every report of one finished read.
+void FilterScePadRead(
+    ScePadDevice& device,
+    std::uint8_t* buffer,
+    DWORD length,
+    bool bluetooth) noexcept {
+    const ULONGLONG now = ::GetTickCount64();
+    device.lastReadTick.store(now, std::memory_order_relaxed);
+    const std::optional<std::uint32_t> userIndex =
+        FindScePadUserIndex(device, now);
+    if (!userIndex || buffer == nullptr) {
+        return;
+    }
+    const bool centerAnalog = activeSuppression.IsAnalogSuppressed(*userIndex);
+    const std::size_t reportSize =
+        bluetooth ? kScePadBluetoothReportSize : kScePadUsbReportSize;
+    for (std::size_t at = 0; at + reportSize <= length; at += reportSize) {
+        const std::span<std::uint8_t> report{buffer + at, reportSize};
+        const std::optional<std::uint16_t> pressed =
+            ReadScePadReportButtons(device.pad, bluetooth, report);
+        if (!pressed) {
+            continue;
+        }
+        const std::uint16_t hidden =
+            activeSuppression.TakeHiddenButtons(*userIndex, *pressed);
+        if ((hidden & *pressed) != 0 || centerAnalog) {
+            (void)ClearScePadReportInput(
+                device.pad, bluetooth, report, hidden, centerAnalog);
+        }
+    }
+}
+
+[[nodiscard]] bool IsScePadReadSize(DWORD size) noexcept {
+    return size == kScePadUsbReadSize || size == kScePadBluetoothReadSize;
+}
+
+// Every ReadFile of the game passes here. Only a read of libScePad's buffer
+// size into a known pad handle is looked at: a read that finishes at once is
+// filtered here, a pending one when GetOverlappedResultEx reports it done.
+BOOL WINAPI HookedReadFile(
+    HANDLE file,
+    LPVOID buffer,
+    DWORD size,
+    LPDWORD bytesRead,
+    LPOVERLAPPED overlapped) noexcept {
+    const ReadFileFn original = activeReadFile.load(std::memory_order_acquire);
+    if (original == nullptr) {
+        ::SetLastError(ERROR_INVALID_FUNCTION);
+        return FALSE;
+    }
+    ScePadDevice* const device =
+        overlapped != nullptr && buffer != nullptr && IsScePadReadSize(size)
+        ? FindScePadDevice(file)
+        : nullptr;
+    const BOOL result = original(file, buffer, size, bytesRead, overlapped);
+    if (device == nullptr) {
+        return result;
+    }
+    const DWORD error = result ? ERROR_SUCCESS : ::GetLastError();
+    const bool bluetooth = size == kScePadBluetoothReadSize;
+    if (result) {
+        const DWORD length = bytesRead != nullptr
+            ? *bytesRead
+            : static_cast<DWORD>(overlapped->InternalHigh);
+        FilterScePadRead(
+            *device, static_cast<std::uint8_t*>(buffer), (std::min)(length, size),
+            bluetooth);
+    } else if (error == ERROR_IO_PENDING) {
+        device->pendingOverlapped = overlapped;
+        device->pendingBuffer = static_cast<std::uint8_t*>(buffer);
+        device->pendingSize = size;
+    } else if (error == ERROR_DEVICE_NOT_CONNECTED ||
+        error == ERROR_INVALID_HANDLE) {
+        ForgetScePadDevice(*device);
+    }
+    if (!result) {
+        ::SetLastError(error);
+    }
+    return result;
+}
+
+BOOL WINAPI HookedGetOverlappedResultEx(
+    HANDLE file,
+    LPOVERLAPPED overlapped,
+    LPDWORD bytesTransferred,
+    DWORD milliseconds,
+    BOOL alertable) noexcept {
+    const GetOverlappedResultExFn original =
+        activeGetOverlappedResultEx.load(std::memory_order_acquire);
+    if (original == nullptr) {
+        ::SetLastError(ERROR_INVALID_FUNCTION);
+        return FALSE;
+    }
+    const BOOL result =
+        original(file, overlapped, bytesTransferred, milliseconds, alertable);
+    if (!result || overlapped == nullptr || bytesTransferred == nullptr) {
+        return result;
+    }
+    ScePadDevice* const device = FindScePadDevice(file);
+    if (device == nullptr || device->pendingOverlapped != overlapped) {
+        return result;
+    }
+    device->pendingOverlapped = nullptr;
+    FilterScePadRead(
+        *device,
+        device->pendingBuffer,
+        (std::min)(*bytesTransferred, device->pendingSize),
+        device->pendingSize == kScePadBluetoothReadSize);
+    return result;
+}
+
+BOOLEAN __stdcall HookedHidDGetAttributes(
+    HANDLE device,
+    PHIDD_ATTRIBUTES attributes) noexcept {
+    const HidDGetAttributesFn original =
+        activeHidDGetAttributes.load(std::memory_order_acquire);
+    if (original == nullptr) {
+        return FALSE;
+    }
+    const BOOLEAN result = original(device, attributes);
+    if (result && attributes != nullptr) {
+        RecordScePadDevice(
+            device,
+            FindPlayStationPad(attributes->VendorID, attributes->ProductID),
+            *attributes);
+    }
+    return result;
+}
+
+void ClearScePadState() noexcept {
+    activeReadFile.store(nullptr, std::memory_order_release);
+    activeGetOverlappedResultEx.store(nullptr, std::memory_order_release);
+    activeHidDGetAttributes.store(nullptr, std::memory_order_release);
+    std::scoped_lock lock{scePadDeviceMutex};
+    for (ScePadDevice& device : scePadDevices) {
+        device.handle.store(nullptr, std::memory_order_release);
+    }
+}
+
 void ClearForwardingState() noexcept {
     activeForwardedGamepadQuery.store(nullptr, std::memory_order_release);
     activeScePadBluetoothFlag.store(nullptr, std::memory_order_release);
@@ -266,14 +534,19 @@ void ClearForwardingState() noexcept {
 
 }  // namespace
 
-std::uintptr_t FindXInputImport(
+namespace {
+
+// The RVA of the import slot of functionName (or of ordinal, when not 0) in
+// an import descriptor of one of moduleNames, or 0 when there is none.
+[[nodiscard]] std::uintptr_t FindImportSlotRva(
     std::uintptr_t moduleBase,
     VtableHookPlatform::VirtualQueryFn virtualQuery,
-    XInputFunction function) noexcept {
+    std::span<const std::string_view> moduleNames,
+    WORD ordinal,
+    std::string_view functionName) noexcept {
     if (moduleBase == 0 || virtualQuery == nullptr) {
         return 0;
     }
-    const std::string_view functionName = XInputFunctionName(function);
 
     IMAGE_DOS_HEADER dos{};
     if (!platform::ReadBytes(
@@ -337,11 +610,12 @@ std::uintptr_t FindXInputImport(
         }
         if (descriptor.Name == 0 || descriptor.FirstThunk == 0 ||
             descriptor.OriginalFirstThunk == 0 ||
-            !IsXInputImportModule(
+            !IsImportModuleNamed(
                 virtualQuery,
                 moduleBase,
                 imageSize,
-                descriptor.Name)) {
+                descriptor.Name,
+                moduleNames)) {
             continue;
         }
 
@@ -365,8 +639,10 @@ std::uintptr_t FindXInputImport(
                 break;
             }
             if (IMAGE_SNAP_BY_ORDINAL64(originalThunk.u1.Ordinal)) {
-                if (IMAGE_ORDINAL64(originalThunk.u1.Ordinal) !=
-                    static_cast<WORD>(function)) {
+                // if (IMAGE_ORDINAL64(originalThunk.u1.Ordinal) !=
+                //     static_cast<WORD>(function)) {
+                if (ordinal == 0 ||
+                    IMAGE_ORDINAL64(originalThunk.u1.Ordinal) != ordinal) {
                     continue;
                 }
             } else {
@@ -408,6 +684,29 @@ std::uintptr_t FindXInputImport(
     return 0;
 }
 
+}  // namespace
+
+std::uintptr_t FindXInputImport(
+    std::uintptr_t moduleBase,
+    VtableHookPlatform::VirtualQueryFn virtualQuery,
+    XInputFunction function) noexcept {
+    return FindImportSlotRva(
+        moduleBase,
+        virtualQuery,
+        kXInputModuleNames,
+        static_cast<WORD>(function),
+        XInputFunctionName(function));
+}
+
+std::uintptr_t FindNamedImport(
+    std::uintptr_t moduleBase,
+    VtableHookPlatform::VirtualQueryFn virtualQuery,
+    std::string_view moduleName,
+    std::string_view functionName) noexcept {
+    const std::array names{moduleName};
+    return FindImportSlotRva(moduleBase, virtualQuery, names, 0, functionName);
+}
+
 GamepadInputFilterController::GamepadInputFilterController(
     VtableHookPlatform platform,
     XInputImportResolver resolver,
@@ -417,7 +716,10 @@ GamepadInputFilterController::GamepadInputFilterController(
       forwardedGamepadQuery_{forwardedGamepadQuery},
       getStateHook_{platform},
       getCapabilitiesHook_{platform},
-      setStateHook_{platform} {}
+      setStateHook_{platform},
+      readFileHook_{platform},
+      overlappedResultHook_{platform},
+      hidAttributesHook_{platform} {}
 
 VtableHookStatus GamepadInputFilterController::Install(
     std::uintptr_t moduleBase) noexcept {
@@ -501,13 +803,90 @@ VtableHookStatus GamepadInputFilterController::Install(
         XInputFunction::SetState,
         activeXInputSetState,
         reinterpret_cast<void*>(&HookedXInputSetState));
+    InstallScePadSlots(moduleBase);
     return status;
+}
+
+// Fallout reads PlayStation pads with its own libScePad, which reads HID
+// reports directly. These three slots let the suppressed buttons be removed
+// from those reports too. They are replaced together or not at all.
+void GamepadInputFilterController::InstallScePadSlots(
+    std::uintptr_t moduleBase) noexcept {
+    struct NamedSlot final {
+        VtableHook& hook;
+        std::string_view module;
+        std::string_view function;
+        void* replacement;
+        std::uintptr_t offset{};
+        void* original{};
+    };
+    std::array<NamedSlot, 3> slots{{
+        {readFileHook_, "kernel32.dll", "ReadFile",
+            reinterpret_cast<void*>(&HookedReadFile)},
+        {overlappedResultHook_, "kernel32.dll", "GetOverlappedResultEx",
+            reinterpret_cast<void*>(&HookedGetOverlappedResultEx)},
+        {hidAttributesHook_, "hid.dll", "HidD_GetAttributes",
+            reinterpret_cast<void*>(&HookedHidDGetAttributes)},
+    }};
+    for (NamedSlot& slot : slots) {
+        slot.offset = FindNamedImport(
+            moduleBase, platform_.virtualQuery, slot.module, slot.function);
+        slot.original =
+            ReadImportSlot(platform_.virtualQuery, moduleBase, slot.offset);
+        if (slot.original == nullptr) {
+            DiagnosticLogFormat(
+                "xScal GamepadInputFilter: no %.*s import; PlayStation pads read by the game are not filtered",
+                static_cast<int>(slot.function.size()),
+                slot.function.data());
+            return;
+        }
+    }
+    activeReadFile.store(
+        reinterpret_cast<ReadFileFn>(slots[0].original),
+        std::memory_order_release);
+    activeGetOverlappedResultEx.store(
+        reinterpret_cast<GetOverlappedResultExFn>(slots[1].original),
+        std::memory_order_release);
+    activeHidDGetAttributes.store(
+        reinterpret_cast<HidDGetAttributesFn>(slots[2].original),
+        std::memory_order_release);
+    for (NamedSlot& slot : slots) {
+        const VtableHookStatus status =
+            slot.hook.InstallSlot(slot.offset, moduleBase, slot.replacement);
+        if (status != VtableHookStatus::Installed) {
+            DiagnosticLogFormat(
+                "xScal GamepadInputFilter: %.*s slot %s",
+                static_cast<int>(slot.function.size()),
+                slot.function.data(),
+                VtableHookStatusName(status));
+            RestoreScePadSlots();
+            return;
+        }
+    }
+    DiagnosticLog(
+        "xScal GamepadInputFilter: libScePad HID reads pass through xScal");
+}
+
+void GamepadInputFilterController::RestoreScePadSlots() noexcept {
+    for (VtableHook* hook :
+        {&readFileHook_, &overlappedResultHook_, &hidAttributesHook_}) {
+        if (hook->IsActive()) {
+            (void)hook->Restore();
+        }
+    }
+    // The originals stay set while any slot still points at a replacement,
+    // which then keeps calling through.
+    if (!readFileHook_.IsActive() && !overlappedResultHook_.IsActive() &&
+        !hidAttributesHook_.IsActive()) {
+        ClearScePadState();
+    }
 }
 
 VtableHookStatus GamepadInputFilterController::Restore() noexcept {
     std::scoped_lock lock{lifecycleMutex_};
     std::scoped_lock activeLock{activeFilterLifecycleMutex};
     ClearForwardingState();
+    RestoreScePadSlots();
     if (getCapabilitiesHook_.IsActive()) {
         (void)getCapabilitiesHook_.Restore();
     }

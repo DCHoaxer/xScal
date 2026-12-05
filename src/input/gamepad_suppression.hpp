@@ -28,6 +28,13 @@ public:
     void Clear() noexcept;
     void Reset() noexcept;
     void Filter(std::uint32_t userIndex, XINPUT_STATE& state) noexcept;
+    // The buttons of rawButtons to hide from the game for one report: the
+    // suppressed buttons, and released buttons still held since their
+    // release. Consumes the release bits of buttons not held. Filter uses it
+    // for XInput, the libScePad hook for PlayStation reports.
+    [[nodiscard]] std::uint16_t TakeHiddenButtons(
+        std::uint32_t userIndex,
+        std::uint16_t rawButtons) noexcept;
 
     [[nodiscard]] std::uint16_t ActiveMask(
         std::uint32_t userIndex) const noexcept;

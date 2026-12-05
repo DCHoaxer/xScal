@@ -113,18 +113,10 @@ void GamepadSuppressionState::Filter(
         return;
     }
 
-    // Held release bits are consumed by this report. Buttons that are active
-    // or still held from a release request are removed from the reported state.
     const auto rawButtons = state.Gamepad.wButtons;
-    const auto previous = UpdateMask(
-        masks_[userIndex],
-        [rawButtons](std::uint32_t current) {
-            return Pack(
-                Active(current),
-                static_cast<std::uint16_t>(Release(current) & rawButtons));
-        });
-    const auto suppressed = static_cast<std::uint16_t>(
-        Active(previous) | (Release(previous) & rawButtons));
+    // const auto suppressed = static_cast<std::uint16_t>(
+    //     Active(previous) | (Release(previous) & rawButtons));
+    const auto suppressed = TakeHiddenButtons(userIndex, rawButtons);
     state.Gamepad.wButtons = static_cast<WORD>(
         rawButtons & static_cast<std::uint16_t>(~suppressed));
     if (analogSuppressed_[userIndex].load(std::memory_order_acquire)) {
@@ -135,6 +127,25 @@ void GamepadSuppressionState::Filter(
         state.Gamepad.sThumbRX = 0;
         state.Gamepad.sThumbRY = 0;
     }
+}
+
+std::uint16_t GamepadSuppressionState::TakeHiddenButtons(
+    std::uint32_t userIndex,
+    std::uint16_t rawButtons) noexcept {
+    if (userIndex >= masks_.size()) {
+        return 0;
+    }
+    // Held release bits are consumed by this report. Buttons that are active
+    // or still held from a release request are hidden.
+    const auto previous = UpdateMask(
+        masks_[userIndex],
+        [rawButtons](std::uint32_t current) {
+            return Pack(
+                Active(current),
+                static_cast<std::uint16_t>(Release(current) & rawButtons));
+        });
+    return static_cast<std::uint16_t>(
+        Active(previous) | (Release(previous) & rawButtons));
 }
 
 std::uint16_t GamepadSuppressionState::ActiveMask(

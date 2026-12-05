@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string_view>
 
 namespace sf {
 
@@ -42,6 +43,14 @@ using ForwardedGamepadQuery = bool(*)(
     VtableHookPlatform::VirtualQueryFn virtualQuery,
     XInputFunction function) noexcept;
 
+// Returns the RVA of the import slot of functionName from moduleName (case
+// ignored), or 0 when the module does not import it by name.
+[[nodiscard]] std::uintptr_t FindNamedImport(
+    std::uintptr_t moduleBase,
+    VtableHookPlatform::VirtualQueryFn virtualQuery,
+    std::string_view moduleName,
+    std::string_view functionName) noexcept;
+
 class GamepadInputFilterController final {
 public:
     explicit GamepadInputFilterController(
@@ -55,7 +64,10 @@ public:
         const GamepadInputFilterController&) = delete;
 
     // Replaces the XInputGetState import slot, and the XInputGetCapabilities
-    // and XInputSetState slots when the module imports them.
+    // and XInputSetState slots when the module imports them. Also replaces
+    // the ReadFile, GetOverlappedResultEx and HidD_GetAttributes slots, so
+    // suppressed buttons are removed from the PlayStation pad reports the
+    // game's libScePad reads.
     [[nodiscard]] VtableHookStatus Install(std::uintptr_t moduleBase) noexcept;
     [[nodiscard]] VtableHookStatus Restore() noexcept;
     [[nodiscard]] bool IsActive() const noexcept;
@@ -75,12 +87,18 @@ public:
     [[nodiscard]] bool ReadEmptyIndicesFromXInput14() noexcept;
 
 private:
+    void InstallScePadSlots(std::uintptr_t moduleBase) noexcept;
+    void RestoreScePadSlots() noexcept;
+
     VtableHookPlatform platform_;
     XInputImportResolver resolver_{};
     ForwardedGamepadQuery forwardedGamepadQuery_{};
     VtableHook getStateHook_;
     VtableHook getCapabilitiesHook_;
     VtableHook setStateHook_;
+    VtableHook readFileHook_;
+    VtableHook overlappedResultHook_;
+    VtableHook hidAttributesHook_;
     mutable std::mutex lifecycleMutex_;
 };
 
