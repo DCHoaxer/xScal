@@ -29,18 +29,10 @@ struct Rgb final {
 };
 
 namespace theme {
-constexpr Rgb kBackground{17, 13, 28};
-constexpr Rgb kDivider{42, 32, 61};
-constexpr Rgb kGraphBackground{24, 18, 40};
-constexpr Rgb kPink{255, 79, 163};
-constexpr Rgb kCyan{92, 235, 255};
-constexpr Rgb kMint{92, 255, 184};
-constexpr Rgb kAmber{255, 184, 92};
-constexpr Rgb kCoral{255, 110, 140};
-constexpr Rgb kText{232, 226, 244};
-constexpr Rgb kLabel{198, 190, 218};
-constexpr Rgb kMuted{146, 136, 172};
-constexpr Rgb kShadow{5, 3, 10};
+// Readings near their limit.
+constexpr Rgb kCoral{240, 112, 112};
+constexpr Rgb kMuted{132, 126, 108};
+constexpr Rgb kShadow{4, 4, 3};
 }  // namespace theme
 
 // The game's menu text colours (GlobalFunc.COLOR_TEXT_HEADER and
@@ -69,23 +61,35 @@ struct Palette final {
         static_cast<std::uint8_t>(color.b * percent / 100)};
 }
 
-constexpr Palette kPalette{kGameHeader, kGameBody, dimmed(kGameBody, 78), dimmed(kGameBody, 55),
-    dimmed(kGameHeader, 35), dimmed(kGameHeader, 12), Rgb{0x14, 0x14, 0x14},
+constexpr Palette kPalette{kGameHeader, kGameBody, dimmed(kGameBody, 78), dimmed(kGameBody, 52),
+    dimmed(kGameHeader, 22), Rgb{0x1B, 0x1A, 0x16}, Rgb{0x10, 0x10, 0x0E},
     // The border uses the game's menu body text colour.
-    kGameBody, dimmed(kGameHeader, 24), dimmed(kGameHeader, 20)};
+    kGameBody, dimmed(kGameHeader, 20), Rgb{0x26, 0x24, 0x1E}};
 
 
 constexpr std::size_t kGraphCount = 4;
+// The graphs sit in a grid of this many columns.
+constexpr std::size_t kGraphColumns = 2;
 constexpr std::size_t kHistory = 240;
-constexpr Rgb kGraphColors[kGraphCount] = {
-    theme::kCyan, theme::kPink, theme::kAmber, theme::kMint};
-constexpr const char* kGraphNames[kGraphCount] = {"FPS/60", "CPU", "RAM/PC", "VRAM"};
+// Muted tones that sit next to the game's gold and cream: FPS in the header
+// gold, then teal, rose and blue.
+constexpr Rgb kGraphTeal{120, 196, 170};
+constexpr Rgb kGraphRose{214, 126, 150};
+constexpr Rgb kGraphBlue{110, 168, 214};
+constexpr Rgb kGraphColors[kGraphCount] = {kGameHeader, kGraphTeal, kGraphRose, kGraphBlue};
+// constexpr const char* kGraphNames[kGraphCount] = {"FPS/60", "CPU", "RAM/PC", "VRAM"};
+constexpr const char* kGraphNames[kGraphCount] = {"FPS", "CPU", "RAM", "VRAM"};
+// The FPS graph's top is the largest sample rounded up to this step, at least
+// kFpsGraphLeast.
+constexpr float kFpsGraphStep = 30.0f;
+constexpr float kFpsGraphLeast = 60.0f;
+// Legend entries of a bar per line.
+constexpr std::size_t kLegendColumns = 3;
 // Tab names, in the order of PanelPage.
 constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS", "HUD MODS"};
 
 // Parts of the VRAM bar under this many bytes are joined into the "other" part.
 constexpr std::uint64_t kVramPieceLeast = 100ull << 20;
-constexpr Rgb kOverBackground{64, 22, 40};
 
 constexpr std::uint32_t kPanelWidth = 264;
 // Most rows the panel can hold: normal rows, small rows, dividers.
@@ -138,6 +142,14 @@ struct Measures final {
     std::uint32_t dividerAt;
     std::uint32_t graph;
     std::uint32_t graphGap;
+    // The FPS row with the large number.
+    std::uint32_t hero;
+    // A graph: its name line, then its area.
+    std::uint32_t graphHead;
+    std::uint32_t graphArea;
+    // A bar: its strip and the space under it before the legend.
+    std::uint32_t barThick;
+    std::uint32_t barGap;
 };
 
 [[nodiscard]] Measures measuresFor(std::uint32_t pct) noexcept {
@@ -154,7 +166,28 @@ struct Measures final {
         scaled(7, lp),
         scaled(2, lp),
         scaled(14, lp),
-        scaled(4, lp)};
+        scaled(4, lp),
+        scaled(34, lp),
+        scaled(13, lp),
+        scaled(26, lp),
+        scaled(7, lp),
+        scaled(5, lp)};
+}
+
+// Rows of a bar's legend.
+[[nodiscard]] std::uint32_t legendLines(std::size_t pieces) noexcept {
+    return static_cast<std::uint32_t>((pieces + kLegendColumns - 1) / kLegendColumns);
+}
+
+// A bar row: name line, strip, legend and the gap to the next row.
+[[nodiscard]] std::uint32_t barStep(const Measures& m, std::size_t pieces) noexcept {
+    return m.smallStep + m.barThick + m.barGap + legendLines(pieces) * m.smallStep + m.graphGap;
+}
+
+// The graph grid: rows of name line and area.
+[[nodiscard]] std::uint32_t graphsHeight(const Measures& m) noexcept {
+    const std::uint32_t rows = static_cast<std::uint32_t>((kGraphCount + kGraphColumns - 1) / kGraphColumns);
+    return rows * (m.graphHead + m.graphArea + m.graphGap) - m.graphGap;
 }
 
 // The panel's two groups (frame rate with CPU/GPU/memory, graphs and bars) are
@@ -173,12 +206,12 @@ struct BoxSize final {
 // The biggest picture the panel can need at this scale.
 [[nodiscard]] BoxSize boxSizeFor(std::uint32_t pct) noexcept {
     const Measures m = measuresFor(pct);
-    const std::uint32_t graphs =
-        m.divider + kGraphCount * (m.graph + m.graphGap) - m.graphGap;
-    const std::uint32_t bars = m.graphGap + kBarCount * (m.graph + m.graphGap);
+    const std::uint32_t graphs = m.divider + graphsHeight(m);
+    // Six parts at most: five named and the OTH part.
+    const std::uint32_t bars = m.graphGap + kBarCount * barStep(m, 6);
     return BoxSize{
         m.width,
-        m.top + m.bottom + (kSectionCount - 1) * sectionGap(pct) +
+        m.top + m.bottom + (kSectionCount - 1) * sectionGap(pct) + m.hero +
             (kMostRows + kMostSettingRows) * m.step + (kMostSmallRows + 1) * m.smallStep +
             kMostDividers * m.divider + bars + graphs};
 }
@@ -208,6 +241,10 @@ struct Row final {
     Rgb secondColor{};
     bool bold{};
     bool isSmall{};
+    // The FPS row: value large on the left, label and secondValue small after
+    // it, note on the right.
+    bool hero{};
+    std::string note;
     // Plugin rows: a box left of the name, filled when checked.
     bool hasCheck{};
     bool checked{};
@@ -341,13 +378,14 @@ struct Span final {
 [[nodiscard]] std::uint32_t rowStep(const Measures& m, const Row& row) noexcept {
     switch (row.kind) {
     case RowKind::Metric:
-        return row.isSmall ? m.smallStep : m.step;
+        return row.hero ? m.hero : (row.isSmall ? m.smallStep : m.step);
     case RowKind::Tabs:
         return m.step;
     case RowKind::Divider:
         return m.divider;
     case RowKind::Bar:
-        return m.graph + m.graphGap;
+        // return m.graph + m.graphGap;
+        return barStep(m, row.pieces.size());
     }
     return m.step;
 }
@@ -391,13 +429,13 @@ struct Layout final {
 
     y += gap;
     places.sections[1].top = y;
-    for (std::size_t i = 0; i < kGraphCount; ++i) {
-        places.graphs.push_back(y);
-        y += m.graph + m.graphGap;
-    }
-    y -= m.graphGap;
+    // Graphs of one grid row share a top.
+    for (std::size_t i = 0; i < kGraphCount; ++i)
+        places.graphs.push_back(
+            y + static_cast<std::uint32_t>(i / kGraphColumns) * (m.graphHead + m.graphArea + m.graphGap));
+    y += graphsHeight(m);
     if (!layout.below.empty())
-        y += m.graphGap;
+        y += m.graphGap + m.graphGap;
     rowsOf(layout.below, places.below);
     if (layout.footer != nullptr) {
         y += m.divider;
@@ -428,8 +466,8 @@ struct BarHit final {
         const Row& row = below[i];
         if (row.kind != RowKind::Bar)
             continue;
-        const std::uint32_t top = places.below[i];
-        if (cursor.y >= top && cursor.y < top + m.graph) {
+        const std::uint32_t top = places.below[i] + m.smallStep;
+        if (cursor.y >= top && cursor.y < top + m.barThick) {
             const auto spans = spansFor(row.pieces, row.whole, m.pad, m.width - m.pad);
             for (std::size_t part = 0; part < spans.size(); ++part) {
                 if (cursor.x >= spans[part].begin && cursor.x < spans[part].end) {
@@ -516,6 +554,36 @@ public:
     [[nodiscard]] const Palette& palette() const noexcept { return palette_; }
 
     void clear(Rgb color) noexcept { fillRect(0, 0, width_, height_, color); }
+
+    // Mixes color into the rectangle; alpha 0 leaves it, 255 covers it.
+    void blendRect(std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1, Rgb color,
+        std::uint32_t alpha) noexcept {
+        x0 = std::min(x0, width_);
+        x1 = std::min(x1, width_);
+        y0 = std::min(y0, height_);
+        y1 = std::min(y1, height_);
+        alpha = std::min<std::uint32_t>(alpha, 255);
+        if (x0 >= x1 || y0 >= y1 || alpha == 0)
+            return;
+        const auto mix = [alpha](std::uint8_t under, std::uint8_t over) noexcept {
+            return static_cast<std::uint8_t>((under * (255 - alpha) + over * alpha + 127) / 255);
+        };
+        for (std::uint32_t y = y0; y < y1; ++y) {
+            std::uint8_t* row = pixels_.data() + (static_cast<std::size_t>(y) * width_ + x0) * 4;
+            for (std::uint32_t x = x0; x < x1; ++x, row += 4) {
+                row[0] = mix(row[0], color.b);
+                row[1] = mix(row[1], color.g);
+                row[2] = mix(row[2], color.r);
+            }
+        }
+    }
+
+    // Top of the line box to the baseline, in pixels.
+    [[nodiscard]] int ascent(Face face) const noexcept {
+        if (fonts_ == nullptr)
+            return static_cast<int>(face.px);
+        return fonts_->of(face).Ascent(std::max(face.px, kSmallestText));
+    }
 
     void fillRect(
         std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1, Rgb color) noexcept {
@@ -638,6 +706,29 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
     const int right = static_cast<int>(w - m.pad);
     switch (row.kind) {
     case RowKind::Metric: {
+        if (row.hero) {
+            // The large number, then its label and second reading small on
+            // the same baseline; the note on the right.
+            const Face big{textPixels(26, pct), true};
+            const Face tiny{m.smallFace, false};
+            const Face note{m.face, true};
+            const int baseline = static_cast<int>(y) + c.ascent(big);
+            int x = left;
+            c.text(x, static_cast<int>(y), row.value.c_str(), big, row.color, shade);
+            x += c.textWidth(row.value.c_str(), big) + c.textWidth(" ", tiny);
+            c.text(x, baseline - c.ascent(tiny), row.label.c_str(), tiny, c.palette().muted, shade);
+            x += c.textWidth(row.label.c_str(), tiny) + c.textWidth("  ", tiny);
+            if (!row.secondValue.empty())
+                c.text(x, baseline - c.ascent(note), row.secondValue.c_str(), note, row.secondColor,
+                    shade);
+            if (!row.note.empty()) {
+                c.textRight(right, baseline - c.ascent(note), row.note.c_str(), note,
+                    c.palette().text, shade);
+                c.textRight(right - c.textWidth(row.note.c_str(), note) - c.textWidth(" ", tiny),
+                    baseline - c.ascent(tiny), "FRAME", tiny, c.palette().muted, shade);
+            }
+            break;
+        }
         const Face face{row.isSmall ? m.smallFace : m.face, false};
         const Face valueFace{face.px, row.bold};
         const Rgb nameColor = row.isSmall ? c.palette().muted : c.palette().label;
@@ -669,12 +760,11 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
         break;
     }
     case RowKind::Tabs: {
-        // Equal cells with a small gap between them. The open tab is filled
-        // and underlined in the header colour; with the keyboard on the tab
-        // row its fill is brighter.
+        // Equal cells. The open tab has its name in the header colour and a
+        // line under it; with the keyboard on the tab row the open cell is
+        // filled too.
         const Face face{m.face, true};
         const std::uint32_t across = static_cast<std::uint32_t>(right - left);
-        const std::uint32_t gap = 2 * line;
         const std::uint32_t cellTop = y > m.top / 2 ? y - m.top / 2 : y;
         const std::uint32_t cellBottom = y + m.step;
         for (std::size_t i = 0; i < kPageNames.size(); ++i) {
@@ -682,12 +772,9 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
             const std::uint32_t x0 =
                 m.pad + static_cast<std::uint32_t>(i * across / kPageNames.size());
             const std::uint32_t x1 =
-                m.pad + static_cast<std::uint32_t>((i + 1) * across / kPageNames.size()) -
-                (i + 1 == kPageNames.size() ? 0 : gap);
-            const Rgb fill = !open        ? c.palette().graphBackground
-                             : row.marked ? dimmed(kGameHeader, 40)
-                                          : c.palette().selection;
-            c.fillRect(x0, cellTop, x1, cellBottom, fill);
+                m.pad + static_cast<std::uint32_t>((i + 1) * across / kPageNames.size());
+            if (open && row.marked)
+                c.fillRect(x0, cellTop, x1, cellBottom, c.palette().selection);
             if (open)
                 c.fillRect(x0, cellBottom - 2 * line, x1, cellBottom, c.palette().header);
             const char* name = kPageNames[i];
@@ -703,43 +790,64 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
         c.fillRect(m.pad, y + m.dividerAt, w - m.pad, y + m.dividerAt + line, c.palette().divider);
         break;
     case RowKind::Bar: {
+        // Name and total on a small line, the parts as a thin strip with the
+        // budget marked across it, and a legend of the parts under it.
         const std::uint32_t x0 = m.pad;
         const std::uint32_t x1 = w - m.pad;
+        const Face tiny{m.smallFace, false};
+        const Face tinyBold{m.smallFace, true};
         const std::uint64_t whole = std::max<std::uint64_t>(row.whole, 1);
-        const std::uint32_t atMark =
-            x0 + static_cast<std::uint32_t>(std::min(row.mark, whole) * (x1 - x0) / whole);
-        c.fillRect(x0, y, x1, y + m.graph, c.palette().graphBackground);
-        if (row.over)
-            c.fillRect(atMark, y, x1, y + m.graph, kOverBackground);
-        const Face face{textPixels(9, pct), true};
-        const auto spans = spansFor(row.pieces, whole, x0, x1);
-        for (std::size_t i = 0; i < spans.size(); ++i) {
-            const Piece& piece = row.pieces[i];
-            const std::uint32_t at = spans[i].begin;
-            const std::uint32_t end = spans[i].end;
-            // A line of the background between two parts.
-            const std::uint32_t partRight = end - at > 2 ? end - std::max<std::uint32_t>(line, 1) : end;
-            c.fillRect(at, y, partRight, y + m.graph, piece.color);
-            if (c.textWidth(piece.name, face) + 2 <= static_cast<int>(partRight - at))
-                c.text(static_cast<int>(at) + 2, static_cast<int>(y), piece.name, face,
-                    c.palette().background, 0);
-            if (row.hasHover && row.hover == i)
-                c.fillRect(at, y + m.graph - 2 * line, partRight, y + m.graph, c.palette().text);
-        }
-        if (row.mark > 0 && (row.over || row.mark < whole))
-            c.fillRect(atMark, y, std::min(atMark + line, x1), y + m.graph, c.palette().text);
-        // The bar's name sits in its right corner on a patch of the bar's
-        // background, in the warning colour when the parts do not fit.
         std::uint64_t sum = 0;
         for (const Piece& piece : row.pieces)
             sum += piece.amount;
-        const bool cut = sum > whole;
-        const std::uint32_t patch =
-            static_cast<std::uint32_t>(std::max(c.textWidth(row.barName, face), 0)) + 2 * line + 2;
-        c.fillRect(std::max(x1 > patch ? x1 - patch : 0, x0), y, x1,
-            y + std::min(face.px + 2 * line, m.graph), c.palette().graphBackground);
-        c.textRight(static_cast<int>(x1) - 2, static_cast<int>(y), row.barName, face,
-            cut ? theme::kCoral : c.palette().text, 0);
+        const bool cut = row.mark > 0 && sum > row.mark;
+        c.text(left, static_cast<int>(y), row.barName, tiny, c.palette().muted, shade);
+        const std::string total = row.unit == Unit::Bytes
+            ? (row.mark > 0 ? format("%.1f / %.1f GB", toGb(sum), toGb(row.mark))
+                            : format("%.1f GB", toGb(sum)))
+            : format("%.1f MS", static_cast<double>(sum) / 1e3);
+        c.textRight(right, static_cast<int>(y), total.c_str(), tinyBold,
+            cut ? theme::kCoral : c.palette().text, shade);
+
+        const std::uint32_t top = y + m.smallStep;
+        const std::uint32_t bottom = top + m.barThick;
+        c.fillRect(x0, top, x1, bottom, c.palette().grid);
+        const auto spans = spansFor(row.pieces, whole, x0, x1);
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            // A gap of the panel's background between two parts.
+            const std::uint32_t at = spans[i].begin;
+            const std::uint32_t end = spans[i].end;
+            const std::uint32_t partRight = end - at > 2 ? end - line : end;
+            c.fillRect(at, top, partRight, bottom, row.pieces[i].color);
+            if (row.hasHover && row.hover == i)
+                c.fillRect(at, bottom + line, partRight, bottom + 3 * line, c.palette().text);
+        }
+        if (row.mark > 0 && row.mark < whole) {
+            const std::uint32_t atMark =
+                x0 + static_cast<std::uint32_t>(row.mark * (x1 - x0) / whole);
+            c.fillRect(atMark, top > 2 * line ? top - 2 * line : top, std::min(atMark + line, x1),
+                bottom + 2 * line, c.palette().text);
+        }
+
+        // The legend: a swatch, the part's tag and its size, in columns.
+        const std::uint32_t cell = (x1 - x0) / static_cast<std::uint32_t>(kLegendColumns);
+        const std::uint32_t swatch = std::max<std::uint32_t>(m.smallFace * 3 / 5, 3);
+        const std::uint32_t legendTop = bottom + m.barGap;
+        for (std::size_t i = 0; i < row.pieces.size(); ++i) {
+            const Piece& piece = row.pieces[i];
+            const std::uint32_t cx = x0 + static_cast<std::uint32_t>(i % kLegendColumns) * cell;
+            const std::uint32_t cy =
+                legendTop + static_cast<std::uint32_t>(i / kLegendColumns) * m.smallStep;
+            const std::uint32_t swatchTop = cy + (m.smallFace > swatch ? (m.smallFace - swatch) / 2 : 0) + line;
+            c.fillRect(cx, swatchTop, cx + swatch, swatchTop + swatch, piece.color);
+            const int tagX = static_cast<int>(cx + swatch) + c.textWidth(" ", tiny);
+            c.text(tagX, static_cast<int>(cy), piece.name, tiny, c.palette().label, shade);
+            const std::string amount = row.unit == Unit::Bytes
+                ? format("%.1f", toGb(piece.amount))
+                : format("%.1f", static_cast<double>(piece.amount) / 1e3);
+            c.text(tagX + c.textWidth(piece.name, tiny) + c.textWidth(" ", tiny),
+                static_cast<int>(cy), amount.c_str(), tinyBold, c.palette().text, shade);
+        }
         break;
     }
     }
@@ -800,7 +908,10 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
 struct PanelPainter::State {
     Canvas canvas;
     GameFonts fonts;
+    // FPS as frames per second, the others as a share of their whole.
     std::array<std::vector<float>, kGraphCount> history;
+    // The newest reading of each graph, shown in its corner.
+    std::array<std::string, kGraphCount> graphValues;
     std::vector<Row> fpsRows;
     std::vector<Row> below;
     Row footer;
@@ -865,8 +976,10 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
     MEMORYSTATUSEX memory{};
     memory.dwLength = sizeof(memory);
     const std::uint64_t totalRam = GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
+    const double shownFps = n.frameGenerationOn && n.outputFps >= 0.0 ? n.outputFps : n.fps;
     const float samples[kGraphCount] = {
-        static_cast<float>((n.frameGenerationOn && n.outputFps >= 0.0 ? n.outputFps : n.fps) / 60.0),
+        // static_cast<float>((n.frameGenerationOn && n.outputFps >= 0.0 ? n.outputFps : n.fps) / 60.0),
+        static_cast<float>(shownFps),
         static_cast<float>(std::max(n.cpuPercent, 0.0) / 100.0),
         static_cast<float>(graphRatio(n.ramPrivateBytes, totalRam)),
         static_cast<float>(graphRatio(n.vramUsedBytes, n.vramBudgetBytes))};
@@ -876,20 +989,26 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
         s.history[i].push_back(samples[i]);
     }
 
+    s.graphValues = {format("%.0f", shownFps),
+        n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : std::string("N/A"),
+        format("%.1f GB", toGb(n.ramPrivateBytes)),
+        n.vramBudgetBytes > 0
+            ? format("%.0f%%", graphRatio(n.vramUsedBytes, n.vramBudgetBytes) * 100.0)
+            : std::string("N/A")};
+
     std::vector<Row> groupFps;
-    // With Frame Generation on, FPS shows what the game renders and, in
-    // brackets, what reaches the screen.
-    if (n.frameGenerationOn) {
-        groupFps.push_back(n.outputFps >= 0.0
-                // ? metric("FPS", format("%.1f (%.1f)", n.fps, n.outputFps), s.canvas.palette().header, true)
-                ? pairMetric("FPS", format("%.1f ", n.fps), s.canvas.palette().header,
-                      format("(%.1f)", n.outputFps), s.canvas.palette().text, true)
-                : metric("FPS", format("%.1f", n.fps), s.canvas.palette().header, true));
-        groupFps.push_back(metric("FRAME GEN", "ON", s.canvas.palette().text, true));
-    } else {
-        groupFps.push_back(metric("FPS", format("%.1f", n.fps), s.canvas.palette().header, true));
+    // FPS large with the frame time on the right. With Frame Generation on,
+    // FPS shows what the game renders and, after it, what reaches the screen.
+    Row fps = metric("FPS", format("%.1f", n.fps), s.canvas.palette().header, true);
+    fps.hero = true;
+    fps.note = format("%.1f MS", n.frameAverageMs);
+    if (n.frameGenerationOn && n.outputFps >= 0.0) {
+        fps.secondValue = format("%.1f OUT", n.outputFps);
+        fps.secondColor = s.canvas.palette().text;
     }
-    groupFps.push_back(metric("FRAME", format("%.1f MS", n.frameAverageMs), s.canvas.palette().text));
+    groupFps.push_back(std::move(fps));
+    if (n.frameGenerationOn)
+        groupFps.push_back(metric("FRAME GEN", "ON", s.canvas.palette().text, true));
 
     std::vector<Row> groupGpu;
     groupGpu.push_back(n.gpuSpanMs >= 0.0
@@ -939,15 +1058,15 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
                 return std::size_t{static_cast<std::uint8_t>(k)};
             };
             std::vector<Piece> all = {
-                Piece{"TXC", "TEXTURES", r.bytes[kind(ResourceKind::Texture)], true,
-                    r.count[kind(ResourceKind::Texture)], Rgb{70, 160, 255}},
+                Piece{"TEX", "TEXTURES", r.bytes[kind(ResourceKind::Texture)], true,
+                    r.count[kind(ResourceKind::Texture)], kGraphBlue},
                 Piece{"RT", "RENDER TARGETS", r.bytes[kind(ResourceKind::RenderTarget)], true,
-                    r.count[kind(ResourceKind::RenderTarget)], theme::kPink},
+                    r.count[kind(ResourceKind::RenderTarget)], kGraphRose},
                 Piece{"DS", "DEPTH TARGETS", r.bytes[kind(ResourceKind::Depth)], true,
-                    r.count[kind(ResourceKind::Depth)], Rgb{200, 120, 255}},
+                    r.count[kind(ResourceKind::Depth)], Rgb{160, 138, 210}},
                 Piece{"BUF", "BUFFERS", r.bytes[kind(ResourceKind::Buffer)], true,
-                    r.count[kind(ResourceKind::Buffer)], theme::kAmber},
-                Piece{"SWP", "SWAP CHAIN", n.backBufferBytes, false, 0, Rgb{170, 155, 255}}};
+                    r.count[kind(ResourceKind::Buffer)], Rgb{222, 170, 98}},
+                Piece{"SWP", "SWAP CHAIN", n.backBufferBytes, false, 0, kGraphTeal}};
             std::uint64_t sum = 0;
             for (const Piece& piece : all)
                 sum += piece.amount;
@@ -956,7 +1075,7 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
             bar.pieces = largestFirst(all, kVramPieceLeast, kOtherName);
         } else {
             bar.pieces.push_back(
-                Piece{"USED", "VRAM IN USE", n.vramUsedBytes, false, 0, theme::kCyan});
+                Piece{"USED", "VRAM IN USE", n.vramUsedBytes, false, 0, kGraphBlue});
         }
         std::uint64_t sum = 0;
         for (const Piece& piece : bar.pieces)
@@ -1103,44 +1222,63 @@ bool PanelPainter::Paint(
         drawRow(c, row, top, w, pct);
     }
 
-    const std::uint32_t x0 = m.pad;
-    const std::uint32_t x1 = w - m.pad;
-    const std::uint32_t across = x1 - x0;
-    const Face graphFace{textPixels(9, pct), true};
+    // The graphs: a name and the newest reading over each, the history as a
+    // line with a fill that fades towards the bottom.
+    const Face graphName{m.smallFace, false};
+    const Face graphValue{m.smallFace, true};
+    const std::uint32_t columnGap = m.pad;
+    const std::uint32_t cellWide =
+        (w - 2 * m.pad - (kGraphColumns - 1) * columnGap) / static_cast<std::uint32_t>(kGraphColumns);
+    const int shade = shadowOffset(pct);
     for (std::size_t i = 0; i < kGraphCount; ++i) {
-        const std::uint32_t top = places.graphs[i];
-        c.fillRect(x0, top, x1, top + m.graph, c.palette().graphBackground);
-        c.fillRect(x0, top + m.graph / 2, x1, top + m.graph / 2 + 1, c.palette().grid);
-        const Rgb fill = dimmed(kGraphColors[i], 45);
-        const std::uint32_t edge = std::max<std::uint32_t>(line, 1);
+        const std::uint32_t x0 =
+            m.pad + static_cast<std::uint32_t>(i % kGraphColumns) * (cellWide + columnGap);
+        const std::uint32_t x1 = x0 + cellWide;
+        const std::uint32_t across = x1 - x0;
+        const std::uint32_t head = places.graphs[i];
+        c.text(static_cast<int>(x0), static_cast<int>(head), kGraphNames[i], graphName,
+            c.palette().muted, shade);
+        c.textRight(static_cast<int>(x1), static_cast<int>(head), s.graphValues[i].c_str(),
+            graphValue, kGraphColors[i], shade);
+
+        const std::uint32_t top = head + m.graphHead;
+        const std::uint32_t bottom = top + m.graphArea;
+        c.fillRect(x0, top, x1, bottom, c.palette().graphBackground);
+        c.fillRect(x0, top + m.graphArea / 2, x1, top + m.graphArea / 2 + 1, c.palette().grid);
         const std::vector<float>& samples = s.history[i];
+        float most = 1.0f;
+        if (i == 0) {
+            // FPS has no fixed whole: the top follows the largest sample.
+            float peak = kFpsGraphLeast;
+            for (float value : samples)
+                peak = std::max(peak, value);
+            most = std::ceil(peak / kFpsGraphStep) * kFpsGraphStep;
+        }
+        const std::uint32_t edge = std::max<std::uint32_t>(line, 1);
+        std::uint32_t lastTop = 0;
+        bool hasLast = false;
         for (std::uint32_t dx = 0; dx < across; ++dx) {
             // The newest sample is on the right; the whole history spans the
             // graph whatever its width.
             const std::size_t back = static_cast<std::size_t>(across - 1 - dx) * kHistory / across;
             if (samples.size() < 1 + back)
                 continue;
-            const float value = samples[samples.size() - 1 - back];
+            const float value = samples[samples.size() - 1 - back] / most;
             const auto high = static_cast<std::uint32_t>(
-                std::lround(std::clamp(value, 0.0f, 1.0f) * static_cast<float>(m.graph)));
-            // c.fillRect(x0 + dx, top + m.graph - high, x0 + dx + 1, top + m.graph,
-            //     kGraphColors[i]);
-            // A dimmed column under a full-colour edge at the sample's height.
-            const std::uint32_t columnTop = top + m.graph - high;
-            c.fillRect(x0 + dx, columnTop, x0 + dx + 1, top + m.graph, fill);
-            if (high > 0)
-                c.fillRect(x0 + dx, columnTop, x0 + dx + 1,
-                    std::min(columnTop + edge, top + m.graph), kGraphColors[i]);
+                std::lround(std::clamp(value, 0.0f, 1.0f) * static_cast<float>(m.graphArea - edge)));
+            const std::uint32_t lineTop = bottom - edge - high;
+            // The fill: strong under the line, faint at the bottom.
+            for (std::uint32_t py = lineTop + edge; py < bottom; ++py) {
+                const std::uint32_t depth = (py - lineTop) * 255 / std::max<std::uint32_t>(bottom - lineTop, 1);
+                c.blendRect(x0 + dx, py, x0 + dx + 1, py + 1, kGraphColors[i], 80 - depth * 66 / 255);
+            }
+            // The line, joined to the previous column's height.
+            const std::uint32_t from = hasLast ? std::min(lastTop, lineTop) : lineTop;
+            const std::uint32_t to = hasLast ? std::max(lastTop, lineTop) + edge : lineTop + edge;
+            c.fillRect(x0 + dx, from, x0 + dx + 1, to, kGraphColors[i]);
+            lastTop = lineTop;
+            hasLast = true;
         }
-        // The name sits in the corner on a patch of the graph's background
-        // because the columns under it are bright.
-        const std::uint32_t patch =
-            static_cast<std::uint32_t>(std::max(c.textWidth(kGraphNames[i], graphFace), 0)) +
-            2 * line + 2;
-        c.fillRect(x0, top, std::min(x0 + patch, x1),
-            top + std::min(graphFace.px + 2 * line, m.graph), c.palette().graphBackground);
-        c.text(static_cast<int>(x0) + 2, static_cast<int>(top), kGraphNames[i], graphFace,
-            c.palette().header, 0);
     }
     for (std::size_t i = 0; i < s.shownBelow.size(); ++i)
         drawRow(c, s.shownBelow[i], places.below[i], w, pct);
