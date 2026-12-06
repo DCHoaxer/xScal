@@ -64,13 +64,17 @@ struct PanelSetting final {
     std::string value;
 };
 
-// One row of the Plugins or HUD Mods page: a plugin DLL in
-// Data\XSCAL\Plugins or a line of Data\hudmodloader.ini.
+// One row of the Plugins, HUD Mods or BA2 Mods page: a plugin DLL in
+// Data\XSCAL\Plugins, a line of Data\hudmodloader.ini or an archive of
+// sResourceArchive2List.
 struct PanelPlugin final {
     std::string name;
-    // Loads at the next start: the DLL ends in .dll, or the line is not
-    // commented out.
+    // Loads at the next start: the DLL ends in .dll, the line is not
+    // commented out, or the archive is in sResourceArchive2List.
     bool enabled{};
+    // Its file is not in Data: drawn greyed out with NOT IN DATA in place of OFF, and it
+    // cannot be turned on.
+    bool missing{};
 };
 
 // The panel shows one page at a time; the tab row at the top names both.
@@ -78,9 +82,10 @@ enum class PanelPage {
     Performance,
     Plugins,
     HudMods,
+    Ba2Mods,
 };
 
-inline constexpr std::size_t kPanelPageCount = 3;
+inline constexpr std::size_t kPanelPageCount = 4;
 
 // A part of the painted bitmap, in bitmap pixels.
 struct PanelRect final {
@@ -115,10 +120,21 @@ public:
     // Rows of the Plugins page, in the order given.
     void SetPlugins(std::vector<PanelPlugin> plugins) noexcept;
 
-    // Rows of the HUD Mods page, in the order of hudmodloader.ini.
-    void SetHudMods(std::vector<PanelPlugin> mods) noexcept;
+    // Rows of the HUD Mods page, in the order of hudmodloader.ini, and the line under them:
+    // empty, or what the last add did; failed draws it in the error colour.
+    void SetHudMods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept;
 
-    // The row of the Plugins or HUD Mods page drawn marked, or nullopt for none.
+    // Rows of the BA2 Mods page, in load order, and the line under them: empty,
+    // or what the last change did ("APPLYING", an error).
+    // failed draws the line in the error colour.
+    void SetBa2Mods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept;
+
+    // The text typed into the add row of the open page (ADD ARCHIVE on BA2 Mods, ADD MOD on HUD
+    // Mods), with the caret, or nullopt when nothing is being typed. The row comes after the
+    // list and is selected as row mods.size().
+    void SetListInput(std::optional<std::string> text) noexcept;
+
+    // The row of the Plugins, HUD Mods or BA2 Mods page drawn marked, or nullopt for none.
     void SetSelectedPlugin(std::optional<std::size_t> index) noexcept;
 
     // Draws the tab row marked; Left and Right then switch pages.

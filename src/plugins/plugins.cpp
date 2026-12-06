@@ -1734,4 +1734,8 @@ const char* PlatformName() noexcept {
     }
 }
 
+bool IsGamePassTarget() noexcept {
+    return targetKind == XSCAL_TARGET_GAMEPASS;
+}
+
 }

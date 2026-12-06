@@ -31,6 +31,9 @@ public:
 
     [[nodiscard]] PlayerMapPositionRequestStatus Request(
         std::string& json) noexcept;
+    // Game.Camera; see BuildCameraJson.
+    [[nodiscard]] PlayerMapPositionRequestStatus RequestCamera(
+        std::string& json) noexcept;
 
 private:
     platform::VirtualQueryFn virtualQuery_{};

@@ -7,6 +7,7 @@
 #include <libdeflate.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -582,6 +583,24 @@ int GameFont::TextWidth(std::string_view utf8, std::uint32_t px) const noexcept 
     return data_->Scaled(static_cast<int>(std::lround(units)), px);
 }
 
+namespace {
+
+// Edge coverage raised to the power 1/1.4. The blend below mixes in sRGB without gamma, which
+// draws the soft edge pixels of light text on a dark background too dark, so strokes look thin
+// and fuzzy; the curve gives those pixels the weight they would get from a blend in linear light.
+[[nodiscard]] const std::array<std::uint8_t, 256>& EdgeCoverage() noexcept {
+    static const std::array<std::uint8_t, 256> table = [] {
+        std::array<std::uint8_t, 256> values{};
+        for (int i = 0; i < 256; ++i)
+            values[static_cast<std::size_t>(i)] =
+                static_cast<std::uint8_t>(std::lround(std::pow(i / 255.0, 1.0 / 1.4) * 255.0));
+        return values;
+    }();
+    return table;
+}
+
+}  // namespace
+
 void GameFont::Draw(
     std::span<std::uint8_t> bgra,
     std::uint32_t width,
@@ -598,6 +617,7 @@ void GameFont::Draw(
         bgra.size() < stride * (height - 1) + static_cast<std::size_t>(width) * 4)
         return;
     const int baseline = y + Ascent(px);
+    const std::array<std::uint8_t, 256>& edges = EdgeCoverage();
     const float unitScale = static_cast<float>(px) / kEmUnits;
     float pen = static_cast<float>(x);
     std::uint32_t previousCode = 0;
@@ -623,7 +643,8 @@ void GameFont::Draw(
                     const int dstX = originX + column;
                     if (dstX < 0 || dstX >= static_cast<int>(width))
                         continue;
-                    const int coverage = rendered->coverage[static_cast<std::size_t>(row) * rendered->width + column];
+                    const int coverage =
+                        edges[rendered->coverage[static_cast<std::size_t>(row) * rendered->width + column]];
                     if (coverage == 0)
                         continue;
                     std::uint8_t* const pixel = bgra.data() + static_cast<std::size_t>(dstY) * stride + static_cast<std::size_t>(dstX) * 4;
@@ -766,35 +787,82 @@ bool ReadArchiveFile(const wchar_t* path, std::string_view wantedName, std::vect
     return false;
 }
 
-bool ReadFontLibraryFor(const std::string& language, std::vector<std::uint8_t>& out) {
+// Reads interface/<fileName> from Data\SeventySix - Interface_<language>.ba2,
+// then Data\SeventySix - Interface.ba2.
+bool ReadInterfaceFile(const std::string& language, const std::string& fileName, std::vector<std::uint8_t>& out) {
     const std::wstring wideLanguage(language.begin(), language.end());
     const std::wstring archives[] = {
         L"Data\\SeventySix - Interface_" + wideLanguage + L".ba2",
         L"Data\\SeventySix - Interface.ba2",
     };
-    const std::string fileName = "interface/fonts_" + language + ".swf";
+    const std::string archiveName = "interface/" + fileName;
     for (const std::wstring& archive : archives) {
         platform::ExecutableRelativePath path;
         if (!platform::ResolveExecutableRelativePath(archive.c_str(), path))
             continue;
-        if (ReadArchiveFile(path.c_str(), fileName, out))
+        if (ReadArchiveFile(path.c_str(), archiveName, out))
             return true;
     }
     return false;
 }
 
+// The font a line of fontconfig_<language>.txt maps an alias to, such as
+// "FO76_Main_Font Regular" from: map "$MAIN_Font" = "FO76_Main_Font Regular" Normal
+[[nodiscard]] std::string MappedFont(std::string_view config, std::string_view alias) {
+    const std::string quotedAlias = "\"" + std::string(alias) + "\"";
+    std::size_t lineStart = 0;
+    while (lineStart < config.size()) {
+        std::size_t lineEnd = config.find('\n', lineStart);
+        if (lineEnd == std::string_view::npos)
+            lineEnd = config.size();
+        const std::string_view line = config.substr(lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
+        const std::size_t aliasAt = line.find(quotedAlias);
+        if (line.rfind("map", 0) != 0 || aliasAt == std::string_view::npos)
+            continue;
+        const std::size_t equals = line.find('=', aliasAt + quotedAlias.size());
+        const std::size_t open = equals == std::string_view::npos ? equals : line.find('"', equals);
+        const std::size_t close = open == std::string_view::npos ? open : line.find('"', open + 1);
+        if (close == std::string_view::npos)
+            return {};
+        return std::string(line.substr(open + 1, close - open - 1));
+    }
+    return {};
+}
+
+// Reads the library and the names of $MAIN_Font and $MAIN_Font_Bold for one
+// language. Other languages name them differently: Japanese maps them to
+// "FO76_Main_Font Regular" and "FO76_Main_Bold Regular", and its library has
+// no Roboto Condensed.
+bool ReadFontLibraryFor(const std::string& language, GameFontLibrary& out) {
+    if (!ReadInterfaceFile(language, "fonts_" + language + ".swf", out.swf))
+        return false;
+    std::vector<std::uint8_t> config;
+    if (ReadInterfaceFile(language, "fontconfig_" + language + ".txt", config)) {
+        const std::string_view text(reinterpret_cast<const char*>(config.data()), config.size());
+        std::string regular = MappedFont(text, "$MAIN_Font");
+        std::string bold = MappedFont(text, "$MAIN_Font_Bold");
+        if (!regular.empty())
+            out.regularName = std::move(regular);
+        if (!bold.empty())
+            out.boldName = std::move(bold);
+    }
+    return true;
+}
+
 }  // namespace
 
-std::vector<std::uint8_t> ReadGameFontLibrary() noexcept {
+GameFontLibrary ReadGameFontLibrary() noexcept {
     try {
-        std::vector<std::uint8_t> swf;
         std::string language = readGameLanguage();
         if (language.empty())
             language = "en";
-        if (ReadFontLibraryFor(language, swf))
-            return swf;
-        if (language != "en" && ReadFontLibraryFor("en", swf))
-            return swf;
+        GameFontLibrary library;
+        if (ReadFontLibraryFor(language, library))
+            return library;
+        library = {};
+        if (language != "en" && ReadFontLibraryFor("en", library))
+            return library;
     } catch (...) {
     }
     return {};

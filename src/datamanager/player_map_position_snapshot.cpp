@@ -3,6 +3,7 @@
 #include "common/json.hpp"
 #include "platform/native_access.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -73,6 +74,16 @@ bool ResolvePlayerMapPositionRuntime(
             virtualQuery,
             {resolved.localPlayerGlobal, resolved.mapWorldBoundsGlobal})) {
         return false;
+    }
+
+    // Optional; a scene graph that does not resolve leaves only the player
+    // part of Game.Camera.
+    if (profile.sceneGraphGlobal != 0) {
+        std::uintptr_t sceneGraphGlobal{};
+        if (platform::TryAddAddress(moduleBase, profile.sceneGraphGlobal, sceneGraphGlobal) &&
+            platform::AreReadableAddresses(virtualQuery, {sceneGraphGlobal})) {
+            resolved.sceneGraphGlobal = sceneGraphGlobal;
+        }
     }
 
     runtime = resolved;
@@ -217,6 +228,151 @@ bool ReadPlayerMapPosition(
 
     position.x = mapX;
     position.y = mapY;
+    return true;
+}
+
+namespace {
+
+// The render NiCamera is *(*(scene graph global) + 0x150). Its world rotation
+// rows start at +0x70 (three 16-byte rows); row 0 is the view direction, as
+// Gamebryo cameras look along their X axis. The world eye is at +0xA0.
+// RE/isometric_camera.md has the evidence for these offsets.
+constexpr std::size_t kSceneRenderCameraOffset = 0x150;
+constexpr std::size_t kNodeWorldRotationOffset = 0x70;
+constexpr std::size_t kNodeWorldTranslationOffset = 0xA0;
+// The reference's angles (pitch, roll, yaw) sit right before its position:
+// pitch +0x60, roll +0x64, yaw +0x68 with the position at +0x70.
+constexpr std::size_t kReferenceAnglesBeforePosition = 0x10;
+constexpr std::size_t kMaximumCameraJsonBytes = 512;
+
+struct ViewState final {
+    float eye[3]{};
+    float forward[3]{};
+    float playerPosition[3]{};
+    float playerAngles[3]{};
+    bool hasCamera{};
+};
+
+[[nodiscard]] bool ReadLocalPlayer(
+    const ResolvedPlayerMapPositionRuntime& runtime,
+    std::uintptr_t& player) noexcept {
+    player = 0;
+    if (runtime.localPlayerGlobal == 0 || runtime.localPlayerPrimaryVtable == 0)
+        return false;
+    std::uintptr_t candidate{};
+    std::uintptr_t vtable{};
+    if (!platform::TryCopyBytes(
+            reinterpret_cast<const void*>(runtime.localPlayerGlobal), &candidate, sizeof(candidate)) ||
+        candidate == 0 ||
+        !platform::TryCopyBytes(reinterpret_cast<const void*>(candidate), &vtable, sizeof(vtable)) ||
+        vtable != runtime.localPlayerPrimaryVtable) {
+        return false;
+    }
+    player = candidate;
+    return true;
+}
+
+[[nodiscard]] bool ReadRenderCamera(
+    const ResolvedPlayerMapPositionRuntime& runtime,
+    ViewState& view) noexcept {
+    if (runtime.sceneGraphGlobal == 0)
+        return false;
+    std::uintptr_t scene{};
+    std::uintptr_t camera{};
+    float rotation[3]{};
+    float eye[3]{};
+    if (!platform::TryCopyBytes(
+            reinterpret_cast<const void*>(runtime.sceneGraphGlobal), &scene, sizeof(scene)) ||
+        scene == 0 ||
+        !CopyAtOffset(scene, kSceneRenderCameraOffset, &camera, sizeof(camera)) ||
+        camera == 0 ||
+        !CopyAtOffset(camera, kNodeWorldRotationOffset, rotation, sizeof(rotation)) ||
+        !CopyAtOffset(camera, kNodeWorldTranslationOffset, eye, sizeof(eye)) ||
+        !AllFinite(rotation, 3) || !AllFinite(eye, 3)) {
+        return false;
+    }
+    // A rotation row has unit length; anything else is not a camera yet.
+    const float length = std::sqrt(
+        rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2]);
+    if (length < 0.9F || length > 1.1F)
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        view.eye[axis] = eye[axis];
+        view.forward[axis] = rotation[axis] / length;
+    }
+    view.hasCamera = true;
+    return true;
+}
+
+// Yaw from a direction: 0 faces +Y (north), growing clockwise toward +X.
+[[nodiscard]] float YawOf(float x, float y) noexcept {
+    constexpr float kTwoPi = 6.28318530718F;
+    float yaw = std::atan2(x, y);
+    if (yaw < 0.0F)
+        yaw += kTwoPi;
+    return yaw;
+}
+
+[[nodiscard]] bool AppendField(std::string& json, const char* name, float value) {
+    json += '"';
+    json += name;
+    json += "\":";
+    return json::AppendFloat(value, json);
+}
+
+}  // namespace
+
+bool BuildCameraJson(
+    const ResolvedPlayerMapPositionRuntime& runtime,
+    std::string& json) noexcept {
+    json.clear();
+    const auto& layout = runtime.layout;
+    std::uintptr_t player{};
+    ViewState view;
+    if (!ReadLocalPlayer(runtime, player) ||
+        layout.referencePositionOffset < kReferenceAnglesBeforePosition ||
+        !CopyAtOffset(player, layout.referencePositionOffset, view.playerPosition,
+            sizeof(view.playerPosition)) ||
+        !CopyAtOffset(player, layout.referencePositionOffset - kReferenceAnglesBeforePosition,
+            view.playerAngles, sizeof(view.playerAngles)) ||
+        !AllFinite(view.playerPosition, 3) || !AllFinite(view.playerAngles, 3)) {
+        return false;
+    }
+    (void)ReadRenderCamera(runtime, view);
+
+    try {
+        json.reserve(320);
+        bool written = true;
+        json += '{';
+        if (view.hasCamera) {
+            const float pitch = -std::asin(std::clamp(view.forward[2], -1.0F, 1.0F));
+            json += "\"camera\":{";
+            written = AppendField(json, "x", view.eye[0]) && (json += ',', true) &&
+                AppendField(json, "y", view.eye[1]) && (json += ',', true) &&
+                AppendField(json, "z", view.eye[2]) && (json += ',', true) &&
+                AppendField(json, "pitch", pitch) && (json += ',', true) &&
+                AppendField(json, "yaw", YawOf(view.forward[0], view.forward[1])) && (json += ',', true) &&
+                AppendField(json, "dirX", view.forward[0]) && (json += ',', true) &&
+                AppendField(json, "dirY", view.forward[1]) && (json += ',', true) &&
+                AppendField(json, "dirZ", view.forward[2]);
+            json += "},";
+        }
+        json += "\"player\":{";
+        written = written &&
+            AppendField(json, "x", view.playerPosition[0]) && (json += ',', true) &&
+            AppendField(json, "y", view.playerPosition[1]) && (json += ',', true) &&
+            AppendField(json, "z", view.playerPosition[2]) && (json += ',', true) &&
+            AppendField(json, "pitch", view.playerAngles[0]) && (json += ',', true) &&
+            AppendField(json, "yaw", view.playerAngles[2]);
+        json += "}}";
+        if (!written || json.size() > kMaximumCameraJsonBytes) {
+            json.clear();
+            return false;
+        }
+    } catch (...) {
+        json.clear();
+        return false;
+    }
     return true;
 }
 

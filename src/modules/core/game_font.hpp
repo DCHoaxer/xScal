@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <string>
 #include <vector>
 
 namespace sf::modules {
@@ -53,9 +54,18 @@ private:
     std::unique_ptr<Data> data_;
 };
 
-// The game's font library for its sLanguage: fonts_<language>.swf read from
-// Data\SeventySix - Interface_<language>.ba2 (or Interface.ba2) next to the
-// game executable, falling back to English. Empty when none can be read.
-[[nodiscard]] std::vector<std::uint8_t> ReadGameFontLibrary() noexcept;
+// The game's font library and the names its fontconfig gives $MAIN_Font and
+// $MAIN_Font_Bold.
+struct GameFontLibrary final {
+    std::vector<std::uint8_t> swf;
+    std::string regularName{"Roboto Condensed"};
+    std::string boldName{"Roboto Condensed Bold"};
+};
+
+// The game's font library for its sLanguage: fonts_<language>.swf and
+// fontconfig_<language>.txt read from Data\SeventySix - Interface_<language>.ba2
+// (or Interface.ba2) next to the game executable, falling back to English.
+// The swf is empty when none can be read.
+[[nodiscard]] GameFontLibrary ReadGameFontLibrary() noexcept;
 
 }  // namespace sf::modules

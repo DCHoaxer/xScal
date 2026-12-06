@@ -13,6 +13,8 @@ struct ResolvedPlayerMapPositionRuntime final {
     std::uintptr_t localPlayerGlobal{};
     std::uintptr_t localPlayerPrimaryVtable{};
     std::uintptr_t mapWorldBoundsGlobal{};
+    // Zero when the Address Library has no scene graph record.
+    std::uintptr_t sceneGraphGlobal{};
 };
 
 // Normalized Pip-Boy map coordinates, the same as the MapMenuData
@@ -31,6 +33,15 @@ struct PlayerMapPosition final {
 [[nodiscard]] bool ReadPlayerMapPosition(
     const ResolvedPlayerMapPositionRuntime& runtime,
     PlayerMapPosition& position) noexcept;
+
+// Game.Camera: the render camera's eye and view direction, and the local
+// player's world position and angles. Angles are radians in the game's
+// convention: yaw 0 faces north (+Y) and grows clockwise toward east (+X);
+// pitch is positive looking down. The camera part is left out when the scene
+// graph record is missing or the camera cannot be read.
+[[nodiscard]] bool BuildCameraJson(
+    const ResolvedPlayerMapPositionRuntime& runtime,
+    std::string& json) noexcept;
 
 [[nodiscard]] bool BuildPlayerMapPositionJson(
     const ResolvedPlayerMapPositionRuntime& runtime,

@@ -1,5 +1,7 @@
 #include "modules/core/game_language.hpp"
 
+#include "plugins/plugins.hpp"
+
 #include <Windows.h>
 #include <KnownFolders.h>
 #include <ShlObj.h>
@@ -34,16 +36,21 @@ std::wstring gameDirectory()
 
 std::string readGameLanguage()
 {
+    // Game Pass names its INI files Project76*.ini, after its executable.
+    const std::wstring iniBase = plugins::IsGamePassTarget() ? L"Project76" : L"Fallout76";
     std::vector<std::wstring> files;
     PWSTR documents = nullptr;
     if (SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents) == S_OK) {
         const std::wstring folder = std::wstring{documents} + L"\\My Games\\Fallout 76\\";
-        files.push_back(folder + L"Fallout76Custom.ini");
-        files.push_back(folder + L"Fallout76.ini");
+        // files.push_back(folder + L"Fallout76Custom.ini");
+        // files.push_back(folder + L"Fallout76.ini");
+        files.push_back(folder + iniBase + L"Custom.ini");
+        files.push_back(folder + iniBase + L".ini");
     }
     CoTaskMemFree(documents);
     if (const std::wstring directory = gameDirectory(); !directory.empty())
-        files.push_back(directory + L"Fallout76.ini");
+        // files.push_back(directory + L"Fallout76.ini");
+        files.push_back(directory + iniBase + L".ini");
 
     for (const std::wstring& file : files) {
         wchar_t value[64];

@@ -50,6 +50,8 @@ constexpr std::string_view kPendingTimeDataPayload =
     R"json({"status":"pending","reason":"time_data"})json";
 constexpr std::string_view kPendingPlayerMapPositionPayload =
     R"json({"status":"pending","reason":"player_map_position"})json";
+constexpr std::string_view kPendingCameraPayload =
+    R"json({"status":"pending","reason":"camera"})json";
 constexpr std::string_view kPendingPipBoySpecialPayload =
     R"json({"status":"pending","reason":"special"})json";
 constexpr std::string_view kPendingPipBoyStatusPayload =
@@ -403,6 +405,25 @@ using StealthMeterRequest =
             return call.result->SetString(kInactiveProviderPayload);
         case datamanager::PlayerMapPositionRequestStatus::SnapshotUnavailable:
             return call.result->SetString(kPendingPlayerMapPositionPayload);
+        default:
+            return call.result->SetString(kInvalidRequestPayload);
+    }
+}
+
+[[nodiscard]] bool HandleCamera(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    std::string payload;
+    switch (targets.playerMapPosition.RequestCamera(payload)) {
+        case datamanager::PlayerMapPositionRequestStatus::Delivered:
+            if (call.result->SetString(payload)) {
+                return true;
+            }
+            return call.result->SetString(kInvalidRequestPayload);
+        case datamanager::PlayerMapPositionRequestStatus::Inactive:
+            return call.result->SetString(kInactiveProviderPayload);
+        case datamanager::PlayerMapPositionRequestStatus::SnapshotUnavailable:
+            return call.result->SetString(kPendingCameraPayload);
         default:
             return call.result->SetString(kInvalidRequestPayload);
     }
@@ -952,6 +973,7 @@ template <GamepadOperation kOperation>
 }
 
 constexpr std::array kScaleformCallbacks{
+    ScaleformCallbackDefinition{"Game.Camera", &HandleCamera},
     ScaleformCallbackDefinition{
         "Game.Clock",
         &HandlePipBoyProvider<

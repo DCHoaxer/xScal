@@ -91,6 +91,10 @@ struct NativePlayerMapPositionProfile final {
     std::size_t worldSpaceMapOffsetOffset;
     std::size_t worldSpaceMapBoundsOffset;
 
+    // Optional: the global holding the main scene node, whose +0x150 is the
+    // render NiCamera. Game.Camera reports only the player part without it.
+    std::uintptr_t sceneGraphGlobal;
+
     [[nodiscard]] constexpr bool operator==(
         const NativePlayerMapPositionProfile&) const noexcept = default;
 };

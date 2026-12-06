@@ -4,6 +4,8 @@ struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 
+#include <cstddef>
+
 namespace sf {
 class InputState;
 }
@@ -16,6 +18,11 @@ namespace sf::modules {
 
 // Registers the panel keys. Does nothing when [PerfPanel] enabled=false.
 void InstallPerfPanel(InputState& input) noexcept;
+
+// Writes the label printed on the panel key, UTF-8, such as "~" on a US
+// keyboard or "²" on a French one. False when the panel is off or not
+// installed yet, or the key has no label.
+[[nodiscard]] bool PerfPanelKeyLabel(char* out, std::size_t size) noexcept;
 
 // The game's version for the line under the graphs, read once at startup.
 void SetPerfPanelGameVersion(const config::RuntimeVersion& version) noexcept;

@@ -2,6 +2,7 @@
 
 #include "config/config.h"
 #include "modules/core/logo_animation.hpp"
+#include "modules/core/perf_panel.hpp"
 #include "plugins/plugins.hpp"
 #include "api/scaleform_movie_interface.hpp"
 #include "scaleform/value.hpp"
@@ -147,16 +148,24 @@ void CoreModule::Update(const MovieRootContext& context) noexcept {
         return false;
     }
 
+    // The hint names the key printed on the user's keyboard, and is left out
+    // when the panel is off.
+    std::array<char, 32> panelKey{};
+    std::array<char, 48> panelHint{};
+    if (PerfPanelKeyLabel(panelKey.data(), panelKey.size()))
+        std::snprintf(panelHint.data(), panelHint.size(), " - %s to open panel", panelKey.data());
+
     // std::array<char, 64> buildDetails{};
-    std::array<char, 96> buildDetails{};
+    std::array<char, 112> buildDetails{};
     const int buildDetailsLength = std::snprintf(
         buildDetails.data(),
         buildDetails.size(),
-        // "(Built %s %s) %s",
-        "(Built %s %s) %s - ~ to open panel",
+        // "(Built %s %s) %s - ~ to open panel",
+        "(Built %s %s) %s%s",
         build_info::kDate,
         build_info::kTime,
-        plugins::PlatformName());
+        plugins::PlatformName(),
+        panelHint.data());
     if (buildDetailsLength <= 0 ||
         static_cast<std::size_t>(buildDetailsLength) >= buildDetails.size()) {
         return false;

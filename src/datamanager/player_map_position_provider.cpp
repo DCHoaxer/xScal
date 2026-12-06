@@ -64,4 +64,19 @@ PlayerMapPositionRequestStatus PlayerMapPositionProvider::Request(
     return PlayerMapPositionRequestStatus::Delivered;
 }
 
+PlayerMapPositionRequestStatus PlayerMapPositionProvider::RequestCamera(
+    std::string& json) noexcept {
+    json.clear();
+
+    std::shared_lock lifecycleLock{lifecycleMutex_};
+    if (!installed_) {
+        return PlayerMapPositionRequestStatus::Inactive;
+    }
+
+    if (!BuildCameraJson(runtime_, json)) {
+        return PlayerMapPositionRequestStatus::SnapshotUnavailable;
+    }
+    return PlayerMapPositionRequestStatus::Delivered;
+}
+
 }

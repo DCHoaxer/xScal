@@ -51,6 +51,8 @@ void Load() noexcept;
 [[nodiscard]] const char* ActiveModuleName(std::size_t index) noexcept;
 // Display name of the game store build set by SetTargetKind.
 [[nodiscard]] const char* PlatformName() noexcept;
+// True when SetTargetKind was given the Game Pass build.
+[[nodiscard]] bool IsGamePassTarget() noexcept;
 // Options of the active module whose ID is moduleId, as version 2 options.
 // Empty when the module is not loaded or lists no options.
 [[nodiscard]] std::vector<XScalPluginOptionV2> ReadModuleOptions(std::string_view moduleId);

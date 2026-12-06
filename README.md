@@ -98,6 +98,23 @@ Generation options: Up and Down select one, Left and Right change it.
 The FPS OVERLAY row on the same tab turns on a thin one-line strip with FPS,
 frame time, CPU, GPU time, VRAM and RAM that stays on screen while the panel
 is closed.
+The BA2 MODS tab lists the mod archives of `sResourceArchive2List` in load
+order, then the ones turned off from the panel, then other `.ba2` files in
+`Data` that no INI lists. Left and Right turn the selected archive on or off;
+Shift+Up and Shift+Down move it in the load order. Left or Right on the
+last row, + ADD ARCHIVE, opens a text field: type an archive name and press
+Enter to add it to the end of the load order (".ba2" is added when missing),
+or Esc to cancel. Delete takes the selected archive out of the list; it stays
+out even when its file is in `Data`, until it is added again. Archives that are on are
+numbered in load order, and names are shown as written in the INI. Each change is written to
+`Fallout76Custom.ini` (`Project76Custom.ini` on Game Pass) at once (the first
+change keeps a copy with `.xscal-backup` added to the name), and archives that are off keep their place
+in `Data\XSCAL\Ba2Mods.ini`. The change is also applied to the running game:
+an archive turned on is loaded, and the game's file index is rewritten so
+later archives win again. Files the game has already loaded change only when
+it loads them again, for example after a world change. An archive turned off
+stays open until the game exits, and the game has at most 256 archive slots
+for each archive type.
 Settings are in the `[PerfPanel]` section of `xscal.ini`.
 
 ## Source layout

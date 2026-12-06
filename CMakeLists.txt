@@ -97,6 +97,8 @@ set(XSCAL_CORE_SOURCES
     src/input/gamepad_suppression.cpp
     src/input/scepad_report.cpp
     src/input/xinput_hook.cpp
+    src/modules/core/ba2_mod_list.cpp
+    src/modules/core/ba2_mod_switch.cpp
     src/modules/core/core_module.cpp
     src/modules/core/credits_music.cpp
     src/modules/core/embedded_swf.cpp

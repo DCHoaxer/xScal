@@ -74,7 +74,7 @@ PanelBlend::~PanelBlend() {
 }
 
 void PanelBlend::release() noexcept {
-    releaseIfSet(contextState_);
+    releaseIfSet(deferred_);
     releaseIfSet(vertexShader_);
     releaseIfSet(pixelShader_);
     releaseIfSet(blend_);
@@ -129,20 +129,10 @@ bool PanelBlend::make(ID3D11Device* device) noexcept {
     }
 
     if (made) {
-        ID3D11Device1* device1{};
-        made = SUCCEEDED(device->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&device1)));
-        if (made) {
-            const D3D_FEATURE_LEVEL level = device->GetFeatureLevel();
-            // A device made single-threaded only accepts a state made the same way.
-            const UINT flags = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
-                ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                : 0;
-            made = SUCCEEDED(device1->CreateDeviceContextState(
-                flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &contextState_));
-            device1->Release();
-        }
+        // Fails on a device made with D3D11_CREATE_DEVICE_SINGLETHREADED.
+        made = SUCCEEDED(device->CreateDeferredContext(0, &deferred_));
         if (!made)
-            DiagnosticLog("xScal perf panel: no D3D11.1 context state; the panel is drawn opaque");
+            DiagnosticLog("xScal perf panel: no deferred context; the panel is drawn opaque");
     }
     if (!made) {
         release();
@@ -170,12 +160,6 @@ bool PanelBlend::Draw(
         unavailable_ = true;
         return false;
     }
-    ID3D11DeviceContext1* context1{};
-    if (FAILED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1)))) {
-        unavailable_ = true;
-        return false;
-    }
-
     // Views are made for each draw: the swap chain may hand out another back
     // buffer, and the picture texture is remade when the output size changes.
     ID3D11RenderTargetView* targetView{};
@@ -192,7 +176,6 @@ bool PanelBlend::Draw(
     if (!viewsMade) {
         releaseIfSet(targetView);
         releaseIfSet(pictureView);
-        context1->Release();
         DiagnosticLogFormat("xScal perf panel: could not make views for DXGI format %d; the panel is drawn opaque",
             static_cast<int>(format));
         unavailable_ = true;
@@ -202,32 +185,35 @@ bool PanelBlend::Draw(
     // The texel at pictureX, pictureY lands on the pixel at left, top.
     const Look look{static_cast<float>(left) - static_cast<float>(pictureX),
         static_cast<float>(top) - static_cast<float>(pictureY), kBorderOpacity, 0.0f};
-    context->UpdateSubresource(look_, 0, nullptr, &look, 0, 0);
+    deferred_->UpdateSubresource(look_, 0, nullptr, &look, 0, 0);
 
-    ID3DDeviceContextState* gameState{};
-    context1->SwapDeviceContextState(contextState_, &gameState);
     const D3D11_VIEWPORT viewport{static_cast<float>(left), static_cast<float>(top),
         static_cast<float>(right - left), static_cast<float>(bottom - top), 0.0f, 1.0f};
     const float blendFactor[4]{};
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->VSSetShader(vertexShader_, nullptr, 0);
-    context->PSSetShader(pixelShader_, nullptr, 0);
-    context->PSSetShaderResources(0, 1, &pictureView);
-    context->PSSetConstantBuffers(0, 1, &look_);
-    context->RSSetState(rasterizer_);
-    context->RSSetViewports(1, &viewport);
-    context->OMSetBlendState(blend_, blendFactor, 0xFFFFFFFF);
-    context->OMSetRenderTargets(1, &targetView, nullptr);
-    context->Draw(3, 0);
-    // Clears only the panel's own state, so it holds no reference to the back
-    // buffer or the picture until the next draw.
-    context->ClearState();
-    context1->SwapDeviceContextState(gameState, nullptr);
-    releaseIfSet(gameState);
-
+    deferred_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    deferred_->VSSetShader(vertexShader_, nullptr, 0);
+    deferred_->PSSetShader(pixelShader_, nullptr, 0);
+    deferred_->PSSetShaderResources(0, 1, &pictureView);
+    deferred_->PSSetConstantBuffers(0, 1, &look_);
+    deferred_->RSSetState(rasterizer_);
+    deferred_->RSSetViewports(1, &viewport);
+    deferred_->OMSetBlendState(blend_, blendFactor, 0xFFFFFFFF);
+    deferred_->OMSetRenderTargets(1, &targetView, nullptr);
+    deferred_->Draw(3, 0);
+    // FALSE clears the deferred context's bindings, so it holds no reference
+    // to the back buffer or the picture until the next draw.
+    ID3D11CommandList* commands{};
+    const bool recorded = SUCCEEDED(deferred_->FinishCommandList(FALSE, &commands));
     targetView->Release();
     pictureView->Release();
-    context1->Release();
+    if (!recorded) {
+        DiagnosticLog("xScal perf panel: could not record the panel draw; the panel is drawn opaque");
+        unavailable_ = true;
+        return false;
+    }
+    // TRUE puts the game's bindings on the immediate context back afterward.
+    context->ExecuteCommandList(commands, TRUE);
+    commands->Release();
     return true;
 }
 

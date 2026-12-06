@@ -31,7 +31,7 @@ struct Rgb final {
 namespace theme {
 // Readings near their limit.
 constexpr Rgb kCoral{240, 112, 112};
-constexpr Rgb kMuted{132, 126, 108};
+constexpr Rgb kMuted{164, 158, 138};
 constexpr Rgb kShadow{4, 4, 3};
 }  // namespace theme
 
@@ -39,6 +39,9 @@ constexpr Rgb kShadow{4, 4, 3};
 // COLOR_TEXT_BODY) and shades of them.
 constexpr Rgb kGameHeader{0xF5, 0xCB, 0x5B};
 constexpr Rgb kGameBody{0xFF, 0xFF, 0xCB};
+// Panel text: a warm white, less yellow than the game's body colour, which reads as yellow-green
+// on the near-black panel; labels and dimmed text are shades of it.
+constexpr Rgb kPanelText{0xF4, 0xF0, 0xDE};
 
 struct Palette final {
     Rgb header;
@@ -61,7 +64,10 @@ struct Palette final {
         static_cast<std::uint8_t>(color.b * percent / 100)};
 }
 
-constexpr Palette kPalette{kGameHeader, kGameBody, dimmed(kGameBody, 78), dimmed(kGameBody, 52),
+// Rows that cannot be used, such as a mod whose file is not in Data.
+constexpr Rgb kGreyedOut = dimmed(kPanelText, 38);
+
+constexpr Palette kPalette{kGameHeader, kPanelText, dimmed(kPanelText, 84), dimmed(kPanelText, 64),
     dimmed(kGameHeader, 22), Rgb{0x1B, 0x1A, 0x16}, Rgb{0x10, 0x10, 0x0E},
     // The border uses the game's menu body text colour.
     kGameBody, dimmed(kGameHeader, 20), Rgb{0x26, 0x24, 0x1E}};
@@ -86,7 +92,7 @@ constexpr float kFpsGraphLeast = 60.0f;
 // Legend entries of a bar per line.
 constexpr std::size_t kLegendColumns = 3;
 // Tab names, in the order of PanelPage.
-constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS", "HUD MODS"};
+constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS", "HUD MODS", "BA2 MODS"};
 
 // Parts of the VRAM bar under this many bytes are joined into the "other" part.
 constexpr std::uint64_t kVramPieceLeast = 100ull << 20;
@@ -98,6 +104,8 @@ constexpr std::uint32_t kMostRows = 21;
 constexpr std::uint32_t kMostSettingRows = 40;
 constexpr std::uint32_t kMostSmallRows = 7;
 constexpr std::uint32_t kMostDividers = 7;
+// Rows of a Plugins, HUD Mods or BA2 Mods list shown at once; longer lists scroll.
+constexpr std::uint32_t kMostListRows = 20;
 // constexpr std::uint32_t kBarCount = 2;
 constexpr std::uint32_t kBarCount = 1;
 constexpr std::uint32_t kSmallestText = 8;
@@ -227,7 +235,7 @@ struct Piece final {
     Rgb color{};
 };
 
-enum class RowKind : std::uint8_t { Metric, Divider, Bar, Tabs };
+enum class RowKind : std::uint8_t { Metric, Divider, Bar, Tabs, Keys };
 
 struct Row final {
     RowKind kind{RowKind::Metric};
@@ -241,6 +249,9 @@ struct Row final {
     Rgb secondColor{};
     bool bold{};
     bool isSmall{};
+    // Colour of the label in place of the default (label, or muted for small rows), such as
+    // the error colour.
+    std::optional<Rgb> labelColor;
     // The FPS row: value large on the left, label and secondValue small after
     // it, note on the right.
     bool hero{};
@@ -252,6 +263,8 @@ struct Row final {
     bool marked{};
     // Tabs: index of the open page in kPageNames.
     std::size_t tab{};
+    // Keys: up to two (key, action) pairs, one per half of the row.
+    std::vector<std::pair<std::string, std::string>> keys;
     // Bar
     const char* barName{};
     Unit unit{Unit::Bytes};
@@ -289,6 +302,15 @@ __attribute__((format(printf, 1, 2))) std::string format(const char* fmt, ...) n
     Row row = metric(std::move(label), std::move(first), color, bold);
     row.secondValue = std::move(second);
     row.secondColor = secondColor;
+    return row;
+}
+
+// A line of the controls list: the key in bold in the header colour, its action muted after it,
+// in small text; a second pair starts at the middle of the row.
+[[nodiscard]] Row keysRow(std::vector<std::pair<std::string, std::string>> keys) {
+    Row row;
+    row.kind = RowKind::Keys;
+    row.keys = std::move(keys);
     return row;
 }
 
@@ -381,6 +403,8 @@ struct Span final {
         return row.hero ? m.hero : (row.isSmall ? m.smallStep : m.step);
     case RowKind::Tabs:
         return m.step;
+    case RowKind::Keys:
+        return m.smallStep;
     case RowKind::Divider:
         return m.divider;
     case RowKind::Bar:
@@ -517,13 +541,14 @@ struct GameFonts final {
         if (loadTried)
             return;
         loadTried = true;
-        const std::vector<std::uint8_t> library = ReadGameFontLibrary();
-        const bool regularLoaded = regular.LoadFromSwf(library, "Roboto Condensed");
-        const bool boldLoaded = bold.LoadFromSwf(library, "Roboto Condensed Bold");
+        const GameFontLibrary library = ReadGameFontLibrary();
+        const bool regularLoaded = regular.LoadFromSwf(library.swf, library.regularName.c_str());
+        const bool boldLoaded = bold.LoadFromSwf(library.swf, library.boldName.c_str());
         if (!regularLoaded || !boldLoaded) {
             DiagnosticLogFormat(
-                "xScal perf panel: game font not loaded (library %zu bytes, regular %d, bold %d)",
-                library.size(), regularLoaded ? 1 : 0, boldLoaded ? 1 : 0);
+                "xScal perf panel: game font not loaded (library %zu bytes, regular \"%s\" %d, bold \"%s\" %d)",
+                library.swf.size(), library.regularName.c_str(), regularLoaded ? 1 : 0,
+                library.boldName.c_str(), boldLoaded ? 1 : 0);
         }
     }
 
@@ -701,7 +726,9 @@ private:
 void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::uint32_t pct) {
     const Measures m = measuresFor(pct);
     const std::uint32_t line = borderWidth(pct);
-    const int shade = shadowOffset(pct);
+    // No shadow on the panel's own dark background: it only darkens the soft edges of the
+    // letters. The FPS overlay strip keeps its shadow.
+    const int shade = 0;
     const int left = static_cast<int>(m.pad);
     const int right = static_cast<int>(w - m.pad);
     switch (row.kind) {
@@ -731,7 +758,7 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
         }
         const Face face{row.isSmall ? m.smallFace : m.face, false};
         const Face valueFace{face.px, row.bold};
-        const Rgb nameColor = row.isSmall ? c.palette().muted : c.palette().label;
+        const Rgb nameColor = row.labelColor ? *row.labelColor : row.isSmall ? c.palette().muted : c.palette().label;
         int nameLeft = left;
         if (row.hasCheck) {
             // A square about the height of a capital letter, filled when checked.
@@ -757,6 +784,20 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
                 row.secondColor, shade);
         c.textRight(right - secondWidth, static_cast<int>(y), value.c_str(), valueFace, row.color,
             shade);
+        break;
+    }
+    case RowKind::Keys: {
+        const Face keyFace{m.smallFace, true};
+        const Face actionFace{m.smallFace, false};
+        const int half = (right - left) / 2;
+        const int gap = c.textWidth("  ", actionFace);
+        for (std::size_t i = 0; i < row.keys.size() && i < 2; ++i) {
+            const int x = left + static_cast<int>(i) * half;
+            const auto& [key, action] = row.keys[i];
+            c.text(x, static_cast<int>(y), key.c_str(), keyFace, c.palette().header, shade);
+            c.text(x + c.textWidth(key.c_str(), keyFace) + gap, static_cast<int>(y), action.c_str(), actionFace,
+                c.palette().muted, shade);
+        }
         break;
     }
     case RowKind::Tabs: {
@@ -907,6 +948,13 @@ struct StripItem final {
 };
 
 [[nodiscard]] Row pluginRow(const PanelPlugin& plugin, const Palette& palette) {
+    if (plugin.missing) {
+        Row row = metric(plugin.name, "NOT IN DATA", kGreyedOut);
+        row.labelColor = kGreyedOut;
+        row.hasCheck = true;
+        row.checked = false;
+        return row;
+    }
     Row row = plugin.enabled ? metric(plugin.name, "ON", palette.header, true)
                              : metric(plugin.name, "OFF", palette.muted);
     row.hasCheck = true;
@@ -933,6 +981,14 @@ struct PanelPainter::State {
     PanelPage page{PanelPage::Performance};
     std::vector<PanelPlugin> plugins;
     std::vector<PanelPlugin> hudMods;
+    std::vector<PanelPlugin> ba2Mods;
+    std::string ba2Status;
+    bool ba2StatusFailed{};
+    std::optional<std::string> listInput;
+    std::string hudStatus;
+    bool hudStatusFailed{};
+    // First list row shown on each page when its list is taller than the panel.
+    std::array<std::size_t, kPanelPageCount> listScroll{};
     std::optional<std::size_t> selectedPlugin;
     bool tabsSelected{};
     std::string gameVersion;
@@ -969,8 +1025,24 @@ void PanelPainter::SetPlugins(std::vector<PanelPlugin> plugins) noexcept {
     state_->plugins = std::move(plugins);
 }
 
-void PanelPainter::SetHudMods(std::vector<PanelPlugin> mods) noexcept {
+void PanelPainter::SetHudMods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept {
     state_->hudMods = std::move(mods);
+    state_->hudStatus = std::move(status);
+    state_->hudStatusFailed = failed;
+}
+
+void PanelPainter::SetListInput(std::optional<std::string> text) noexcept {
+    try {
+        state_->listInput = std::move(text);
+    } catch (...) {
+        state_->listInput.reset();
+    }
+}
+
+void PanelPainter::SetBa2Mods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept {
+    state_->ba2StatusFailed = failed;
+    state_->ba2Mods = std::move(mods);
+    state_->ba2Status = std::move(status);
 }
 
 void PanelPainter::SetSelectedPlugin(std::optional<std::size_t> index) noexcept {
@@ -1186,26 +1258,109 @@ bool PanelPainter::Paint(
     if (s.page != PanelPage::Performance) {
         Canvas& c = s.canvas;
         const bool plugins = s.page == PanelPage::Plugins;
-        const std::vector<PanelPlugin>& list = plugins ? s.plugins : s.hudMods;
-        std::vector<Row> rows{tabsRow(s.page), dividerRow()};
+        const bool ba2 = s.page == PanelPage::Ba2Mods;
+        const std::vector<PanelPlugin>& list = plugins ? s.plugins : ba2 ? s.ba2Mods : s.hudMods;
+        std::vector<Row> head{tabsRow(s.page), dividerRow()};
+        // The rows that scroll: one per entry, then the ADD ARCHIVE row on the BA2 Mods page.
+        std::vector<Row> items;
         for (std::size_t i = 0; i < list.size(); ++i) {
             Row row = pluginRow(list[i], c.palette());
             row.setting = static_cast<std::ptrdiff_t>(i);
-            rows.push_back(std::move(row));
+            items.push_back(std::move(row));
         }
-        if (list.empty())
-            rows.push_back(metric(plugins ? "NO PLUGINS IN DATA\\XSCAL\\PLUGINS"
-                                          : "NO MODS IN DATA\\HUDMODLOADER.INI",
-                "", c.palette().muted));
-        rows.push_back(dividerRow());
-        Row hint = metric("UP/DOWN SELECT", "LEFT/RIGHT CHANGE", c.palette().muted);
-        hint.isSmall = true;
-        rows.push_back(std::move(hint));
-        // HUD mods are loaded and unloaded in the running HUD (hud_mod_reload.cpp).
-        Row restart = metric(plugins ? "CHANGES APPLY AT THE NEXT START" : "CHANGES APPLY NOW", "",
-            c.palette().muted);
+        if (list.empty()) {
+            Row none = metric(plugins ? "NO PLUGINS IN DATA\\XSCAL\\PLUGINS"
+                                : ba2 ? "NO BA2 MODS IN DATA"
+                                      : "NO MODS IN DATA\\HUDMODLOADER.INI",
+                "", c.palette().muted);
+            none.labelColor = theme::kCoral;
+            items.push_back(std::move(none));
+        }
+        const bool hud = s.page == PanelPage::HudMods;
+        if (ba2 || hud) {
+            Row add = s.listInput ? metric("NAME " + *s.listInput, "", c.palette().header, true)
+                                  : metric(ba2 ? "+ ADD ARCHIVE" : "+ ADD MOD", "", c.palette().muted);
+            add.setting = static_cast<std::ptrdiff_t>(list.size());
+            items.push_back(std::move(add));
+        }
+        std::vector<Row> tail{dividerRow()};
+        // The controls of the page, two per line: key, then what it does.
+        if ((ba2 || hud) && s.listInput) {
+            tail.push_back(keysRow({{"ENTER", "add"}, {"ESC", "cancel"}}));
+        } else {
+            const bool onAdd = (ba2 || hud) && s.selectedPlugin && *s.selectedPlugin == list.size();
+            tail.push_back(keysRow({{"UP/DOWN", "select"},
+                {"LEFT/RIGHT", !onAdd ? "on/off" : ba2 ? "add archive" : "add mod"}}));
+            if (ba2)
+                tail.push_back(keysRow({{"SHIFT+UP/DOWN", "move"}, {"DEL", "remove"}}));
+            else if (hud)
+                tail.push_back(keysRow({{"DEL", "remove"}}));
+        }
+        // HUD mods are loaded and unloaded in the running HUD (hud_mod_reload.cpp),
+        // archives in the game's file indexes (ba2_mod_switch.cpp).
+        const std::string applies = plugins ? "CHANGES APPLY AT THE NEXT START"
+            : ba2 && !s.ba2Status.empty()   ? s.ba2Status
+            : hud && !s.hudStatus.empty()   ? s.hudStatus
+                                            : "CHANGES APPLY NOW";
+        tail.push_back(dividerRow());
+        // Errors in the error colour, other lines muted.
+        const bool failed = (ba2 && !s.ba2Status.empty() && s.ba2StatusFailed) ||
+            (hud && !s.hudStatus.empty() && s.hudStatusFailed);
+        Row restart = metric(applies, "", c.palette().muted);
+        if (failed)
+            restart.labelColor = theme::kCoral;
         restart.isSmall = true;
-        rows.push_back(std::move(restart));
+        tail.push_back(std::move(restart));
+
+        // A list taller than the panel shows the rows that fit, with the selected one among
+        // them, between two lines that count the rows above and below.
+        std::uint32_t fixed = m.top + m.bottom;
+        for (const Row& row : head)
+            fixed += rowStep(m, row);
+        for (const Row& row : tail)
+            fixed += rowStep(m, row);
+        if (footer != nullptr)
+            fixed += m.divider + rowStep(m, *footer);
+        // At most kMostListRows rows, so a long list does not make the panel taller than the
+        // screen before it scrolls.
+        const std::uint32_t room =
+            std::min(box.height > fixed ? box.height - fixed : 0, kMostListRows * m.step + 2 * m.smallStep);
+        std::size_t first = 0;
+        std::size_t shown = items.size();
+        std::uint32_t itemsHeight = 0;
+        for (const Row& row : items)
+            itemsHeight += rowStep(m, row);
+        const bool scrolls = itemsHeight > room;
+        if (scrolls) {
+            const std::uint32_t reserved = 2 * m.smallStep;
+            shown = std::max<std::size_t>(1, room > reserved ? (room - reserved) / m.step : 1);
+            shown = std::min(shown, items.size());
+            std::size_t& scroll = s.listScroll[static_cast<std::size_t>(s.page)];
+            if (s.selectedPlugin && *s.selectedPlugin < items.size()) {
+                const std::size_t selected = *s.selectedPlugin;
+                if (selected < scroll)
+                    scroll = selected;
+                else if (selected >= scroll + shown)
+                    scroll = selected - shown + 1;
+            }
+            scroll = std::min(scroll, items.size() - shown);
+            first = scroll;
+        }
+        std::vector<Row> rows = std::move(head);
+        const auto more = [&](std::size_t count, const char* where) {
+            Row row = metric(count == 0 ? std::string() : std::to_string(count) + " MORE " + where, "",
+                c.palette().muted);
+            row.isSmall = true;
+            rows.push_back(std::move(row));
+        };
+        if (scrolls)
+            more(first, "ABOVE");
+        for (std::size_t i = first; i < first + shown; ++i)
+            rows.push_back(std::move(items[i]));
+        if (scrolls)
+            more(items.size() - first - shown, "BELOW");
+        for (Row& row : tail)
+            rows.push_back(std::move(row));
 
         std::vector<std::uint32_t> tops;
         std::uint32_t y = m.top;
@@ -1309,7 +1464,7 @@ bool PanelPainter::Paint(
     const std::uint32_t columnGap = m.pad;
     const std::uint32_t cellWide =
         (w - 2 * m.pad - (kGraphColumns - 1) * columnGap) / static_cast<std::uint32_t>(kGraphColumns);
-    const int shade = shadowOffset(pct);
+    const int shade = 0;
     for (std::size_t i = 0; i < kGraphCount; ++i) {
         const std::uint32_t x0 =
             m.pad + static_cast<std::uint32_t>(i % kGraphColumns) * (cellWide + columnGap);

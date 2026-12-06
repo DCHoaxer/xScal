@@ -5,18 +5,18 @@
 
 #include <cstdint>
 
-struct ID3D11Device1;
-struct ID3DDeviceContextState;
-
 namespace sf::modules {
 
 // Draws the panel picture onto the back buffer with a see-through border. The
 // picture marks border pixels with alpha 0 (see PanelPainter::Pack); they are
 // drawn at kBorderOpacity and every other pixel is drawn opaque.
 //
-// The draw runs in its own device context state, switched in with
-// ID3D11DeviceContext1::SwapDeviceContextState, so none of the game's bindings
-// have to be saved and restored one by one.
+// The draw is recorded on the panel's own deferred context and run on the
+// game's immediate context with ExecuteCommandList, which puts the game's
+// bindings back afterward. The game crashed on the panel's first draw on
+// native D3D11 with FrameGen, which replaces the immediate context's vtable,
+// while the draw swapped that context's state with SwapDeviceContextState and
+// cleared it with ClearState. The deferred context does neither.
 class PanelBlend final {
 public:
     PanelBlend() = default;
@@ -26,8 +26,8 @@ public:
 
     // Draws the picture's texels starting at pictureX, pictureY into the
     // rectangle left, top, right, bottom of the back buffer. False when the
-    // shaders or the D3D11.1 interfaces are not available; the caller then
-    // copies the picture without blending.
+    // shaders or a deferred context are not available; the caller then copies
+    // the picture without blending.
     [[nodiscard]] bool Draw(
         ID3D11Device* device,
         ID3D11DeviceContext* context,
@@ -46,7 +46,7 @@ private:
     void release() noexcept;
 
     ID3D11Device* device_{};
-    ID3DDeviceContextState* contextState_{};
+    ID3D11DeviceContext* deferred_{};
     ID3D11VertexShader* vertexShader_{};
     ID3D11PixelShader* pixelShader_{};
     ID3D11BlendState* blend_{};

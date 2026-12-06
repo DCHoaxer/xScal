@@ -222,6 +222,8 @@ void ReadPlayerMapPositionProfile(
         result.worldSpaceMapScaleOffset != 0 &&
         result.worldSpaceMapOffsetOffset != 0 &&
         result.worldSpaceMapBoundsOffset != 0) {
+        if (!ReadRva(addresses, XSCAL_ADDRESS_LOOK_EDITOR_SCENE_GRAPH, result.sceneGraphGlobal))
+            result.sceneGraphGlobal = 0;
         position = result;
     }
 }
