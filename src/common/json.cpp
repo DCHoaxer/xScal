@@ -117,9 +117,13 @@ private:
             std::string_view{yyjson_get_str(key), yyjson_get_len(key)},
             keys.size()});
     }
-    std::sort(keys.begin(), keys.end(), [](const Key& left, const Key& right) {
+    // Heap sort keeps the code smaller than std::sort. (text, order) is a strict
+    // total order, so the result is the same as with any other sort.
+    const auto byTextThenOrder = [](const Key& left, const Key& right) {
         return left.text != right.text ? left.text < right.text : left.order < right.order;
-    });
+    };
+    std::make_heap(keys.begin(), keys.end(), byTextThenOrder);
+    std::sort_heap(keys.begin(), keys.end(), byTextThenOrder);
     for (std::size_t index = 1; index < keys.size(); ++index) {
         if (keys[index].text == keys[index - 1].text) {
             position = (std::min)(position, keys[index - 1].order);

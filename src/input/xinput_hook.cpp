@@ -4,6 +4,7 @@
 #include "input/gamepad_suppression.hpp"
 #include "input/scepad_report.hpp"
 #include "platform/diagnostics.hpp"
+#include "platform/mutex_lock.hpp"
 #include "platform/native_access.hpp"
 #include "platform/windows_memory.hpp"
 
@@ -251,7 +252,7 @@ void RecordGameXInputResult(DWORD userIndex, DWORD status) noexcept {
 [[nodiscard]] DWORD NextForwardedPacketNumber(
     DWORD userIndex,
     const XINPUT_GAMEPAD& gamepad) noexcept {
-    std::scoped_lock lock{forwardedPacketMutex};
+    platform::MutexLock lock{forwardedPacketMutex};
     ForwardedPacket& packet = forwardedPackets[userIndex];
     if (std::memcmp(&packet.gamepad, &gamepad, sizeof(gamepad)) != 0) {
         packet.gamepad = gamepad;
@@ -310,7 +311,7 @@ void RecordScePadDevice(
     HANDLE handle,
     std::optional<PlayStationPad> pad,
     const HIDD_ATTRIBUTES& attributes) noexcept {
-    std::scoped_lock lock{scePadDeviceMutex};
+    platform::MutexLock lock{scePadDeviceMutex};
     ScePadDevice* device = FindScePadDevice(handle);
     if (!pad) {
         if (device != nullptr) {
@@ -348,7 +349,7 @@ void RecordScePadDevice(
 }
 
 void ForgetScePadDevice(ScePadDevice& device) noexcept {
-    std::scoped_lock lock{scePadDeviceMutex};
+    platform::MutexLock lock{scePadDeviceMutex};
     device.handle.store(nullptr, std::memory_order_release);
 }
 
@@ -515,7 +516,7 @@ void ClearScePadState() noexcept {
     activeReadFile.store(nullptr, std::memory_order_release);
     activeGetOverlappedResultEx.store(nullptr, std::memory_order_release);
     activeHidDGetAttributes.store(nullptr, std::memory_order_release);
-    std::scoped_lock lock{scePadDeviceMutex};
+    platform::MutexLock lock{scePadDeviceMutex};
     for (ScePadDevice& device : scePadDevices) {
         device.handle.store(nullptr, std::memory_order_release);
     }
@@ -723,8 +724,8 @@ GamepadInputFilterController::GamepadInputFilterController(
 
 VtableHookStatus GamepadInputFilterController::Install(
     std::uintptr_t moduleBase) noexcept {
-    std::scoped_lock lock{lifecycleMutex_};
-    std::scoped_lock activeLock{activeFilterLifecycleMutex};
+    platform::MutexLock lock{lifecycleMutex_};
+    platform::MutexLock activeLock{activeFilterLifecycleMutex};
     if (getStateHook_.IsActive() ||
         activeFilterInstalled.load(std::memory_order_acquire)) {
         return VtableHookStatus::AlreadyActive;
@@ -883,8 +884,8 @@ void GamepadInputFilterController::RestoreScePadSlots() noexcept {
 }
 
 VtableHookStatus GamepadInputFilterController::Restore() noexcept {
-    std::scoped_lock lock{lifecycleMutex_};
-    std::scoped_lock activeLock{activeFilterLifecycleMutex};
+    platform::MutexLock lock{lifecycleMutex_};
+    platform::MutexLock activeLock{activeFilterLifecycleMutex};
     ClearForwardingState();
     RestoreScePadSlots();
     if (getCapabilitiesHook_.IsActive()) {
@@ -907,7 +908,7 @@ bool GamepadInputFilterController::IsActive() const noexcept {
 }
 
 bool GamepadInputFilterController::ForwardGamepads() noexcept {
-    std::scoped_lock lock{lifecycleMutex_};
+    platform::MutexLock lock{lifecycleMutex_};
     if (!getStateHook_.IsActive() || !getCapabilitiesHook_.IsActive() ||
         forwardedGamepadQuery_ == nullptr) {
         return false;
@@ -919,7 +920,7 @@ bool GamepadInputFilterController::ForwardGamepads() noexcept {
 
 bool GamepadInputFilterController::EnableScePadBluetooth(
     std::uintptr_t flagAddress) noexcept {
-    std::scoped_lock lock{lifecycleMutex_};
+    platform::MutexLock lock{lifecycleMutex_};
     if (!getStateHook_.IsActive() ||
         !IsWritableDword(platform_.virtualQuery, flagAddress)) {
         return false;
@@ -931,7 +932,7 @@ bool GamepadInputFilterController::EnableScePadBluetooth(
 }
 
 bool GamepadInputFilterController::ReadEmptyIndicesFromXInput14() noexcept {
-    std::scoped_lock lock{lifecycleMutex_};
+    platform::MutexLock lock{lifecycleMutex_};
     if (!getStateHook_.IsActive()) {
         return false;
     }

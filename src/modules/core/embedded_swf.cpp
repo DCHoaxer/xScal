@@ -8,7 +8,7 @@ namespace sf::modules {
 namespace {
 
 bool WriteSwfBytesAsInts(const xscal::Value& bytes, std::span<const unsigned char> swf) {
-    if (!bytes.set("endian", "bigEndian")) {
+    if (!bytes.set("endian", static_cast<const char*>("bigEndian"))) {
         return false;
     }
     const std::size_t size = swf.size();

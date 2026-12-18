@@ -1,6 +1,7 @@
 #include "modules/core/hud_mod_reload.hpp"
 
 #include "api/scaleform_movie_interface.hpp"
+#include "modules/core/address_resolve.hpp"
 #include "platform/diagnostics.hpp"
 #include "plugins/plugins.hpp"
 #include "xscal/address_ids.h"
@@ -48,8 +49,7 @@ std::atomic<std::uint64_t> requestedAt{0};
 template <class T>
 [[nodiscard]] bool Resolve(const XScalAddressLibraryV1& library, std::uint64_t id, T& value) noexcept {
     std::uintptr_t address{};
-    if (library.resolveAddress == nullptr || !library.resolveAddress(library.context, id, &address) ||
-        address == 0)
+    if (!ResolveAddressValue(library, id, address))
         return false;
     value = reinterpret_cast<T>(address);
     return true;
@@ -94,9 +94,6 @@ public:
 
     void onLoad(xscal::Movie& movie) override {
         movieIdentity_ = movie.identity();
-        if (rebuildPosted_)
-            DiagnosticLog("xScal HUD mods: the HUD was made again");
-        rebuildPosted_ = false;
         // The new HUD reads hudmodloader.ini itself.
         requestedAt.store(0, std::memory_order_release);
     }
@@ -116,17 +113,12 @@ public:
             return;
         if (!ResolveGame())
             return;
-        if (PostRebuildMessages()) {
-            rebuildPosted_ = true;
-            DiagnosticLog("xScal HUD mods: rebuilding the HUD");
-        } else {
+        if (!PostRebuildMessages())
             DiagnosticLog("xScal HUD mods: could not queue the HUD rebuild");
-        }
     }
 
 private:
     std::uintptr_t movieIdentity_{};
-    bool rebuildPosted_{};
 };
 
 HudModReloadPatch hudModReloadPatch;

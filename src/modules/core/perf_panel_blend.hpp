@@ -41,7 +41,39 @@ public:
         std::uint32_t pictureX,
         std::uint32_t pictureY) noexcept;
 
+    // For pictures with real per-pixel alpha (text coverage), like the dev
+    // watermark. The picture is always R8G8B8A8_UNORM and its alpha gets
+    // multiplied by opacity. No opaque fallback here: false means nothing
+    // was drawn.
+    [[nodiscard]] bool DrawWithAlpha(
+        ID3D11Device* device,
+        ID3D11DeviceContext* context,
+        ID3D11Texture2D* backBuffer,
+        DXGI_FORMAT backBufferFormat,
+        ID3D11Texture2D* picture,
+        std::uint32_t left,
+        std::uint32_t top,
+        std::uint32_t right,
+        std::uint32_t bottom,
+        float opacity) noexcept;
+
 private:
+    // alphaScale 0 is the panel look (border or opaque), anything above 0
+    // uses the picture's own alpha times alphaScale.
+    [[nodiscard]] bool draw(
+        ID3D11Device* device,
+        ID3D11DeviceContext* context,
+        ID3D11Texture2D* backBuffer,
+        DXGI_FORMAT backBufferFormat,
+        ID3D11Texture2D* picture,
+        DXGI_FORMAT pictureFormat,
+        std::uint32_t left,
+        std::uint32_t top,
+        std::uint32_t right,
+        std::uint32_t bottom,
+        std::uint32_t pictureX,
+        std::uint32_t pictureY,
+        float alphaScale) noexcept;
     [[nodiscard]] bool make(ID3D11Device* device) noexcept;
     void release() noexcept;
 

@@ -1,6 +1,7 @@
 #include "config/config.h"
 
 #include "common/ascii_case.hpp"
+#include "common/string_head.hpp"
 #include "platform/diagnostics.hpp"
 #include "platform/win32_file.hpp"
 
@@ -233,10 +234,11 @@ void LogInvalidSetting(
         return false;
     }
 
-    std::string_view components = value.substr(root->size());
+    std::string_view components = value;
+    components.remove_prefix(root->size());
     while (!components.empty()) {
         const std::size_t separator = components.find('.');
-        const std::string_view component = components.substr(0, separator);
+        const std::string_view component = Head(components, separator);
         if (component.empty() || component == "__SFCodeObj") {
             return false;
         }
@@ -307,17 +309,19 @@ bool ApplyXScalIni(
     }
     while (!contents.empty()) {
         const std::size_t lineEnd = contents.find('\n');
-        std::string_view line = contents.substr(0, lineEnd);
-        contents = lineEnd == std::string_view::npos
-            ? std::string_view{}
-            : contents.substr(lineEnd + 1);
+        std::string_view line = Head(contents, lineEnd);
+        if (lineEnd == std::string_view::npos) {
+            contents = {};
+        } else {
+            contents.remove_prefix(lineEnd + 1);
+        }
 
         // ';' and '#' start a comment at the beginning of a line or after
         // whitespace, so values such as URLs can contain them.
         for (std::size_t index = 1; index < line.size(); ++index) {
             if ((line[index] == ';' || line[index] == '#') &&
                 (line[index - 1] == ' ' || line[index - 1] == '\t')) {
-                line = line.substr(0, index);
+                line = Head(line, index);
                 break;
             }
         }
@@ -332,8 +336,11 @@ bool ApplyXScalIni(
                 valid = false;
                 continue;
             }
-            const std::string_view name =
-                Trim(line.substr(1, line.size() - 2));
+            // front() is '[' and back() is ']', so the line has two characters.
+            std::string_view inner = line;
+            inner.remove_prefix(1);
+            inner.remove_suffix(1);
+            const std::string_view name = Trim(inner);
             section = IniSection::None;
             for (const auto& candidate : kIniSectionNames) {
                 if (EqualsIgnoreCase(name, candidate.name)) {
@@ -352,8 +359,10 @@ bool ApplyXScalIni(
             valid = false;
             continue;
         }
-        const std::string_view name = Trim(line.substr(0, equals));
-        const std::string_view value = Trim(line.substr(equals + 1));
+        std::string_view rawValue = line;
+        rawValue.remove_prefix(equals + 1);
+        const std::string_view name = Trim(Head(line, equals));
+        const std::string_view value = Trim(rawValue);
         bool applied{};
         if (!name.empty()) {
             if (section == IniSection::AddressLibrary) {

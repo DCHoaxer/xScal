@@ -21,7 +21,7 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "DCHoaxer"
-            VALUE "FileDescription", "xScal Scaleform extender and plugin loader for Fallout 76"
+            VALUE "FileDescription", "@XSCAL_FILE_DESCRIPTION@"
             VALUE "FileVersion", "@XSCAL_VERSION@"
             VALUE "InternalName", "xScal"
             VALUE "LegalCopyright", "Copyright (C) DCHoaxer. Licensed under the GNU GPL version 3."

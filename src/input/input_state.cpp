@@ -2,6 +2,7 @@
 
 #include "input/hid_gamepad.hpp"
 #include "input/xinput_hook.hpp"
+#include "platform/mutex_lock.hpp"
 
 #include <Windows.h>
 #include <CommCtrl.h>
@@ -79,7 +80,7 @@ LRESULT CALLBACK SubclassInstallHook(
     int code, WPARAM wParam, LPARAM lParam) noexcept {
     if (code >= 0 && lParam != 0) {
         const auto* const message = reinterpret_cast<const MSG*>(lParam);
-        std::scoped_lock dispatchLock{subclassDispatchMutex};
+        platform::MutexLock dispatchLock{subclassDispatchMutex};
         SubclassRequest* const request =
             pendingSubclassRequest.load(std::memory_order_relaxed);
         if (request != nullptr && message->hwnd == request->window &&
@@ -102,7 +103,7 @@ LRESULT CALLBACK SubclassInstallHook(
     InputState& input,
     HWND window,
     DWORD ownerThread) noexcept {
-    std::scoped_lock dispatchLock{subclassDispatchMutex};
+    platform::MutexLock dispatchLock{subclassDispatchMutex};
     if (pendingSubclassRequest.load(std::memory_order_relaxed) !=
         nullptr) {
         return false;
@@ -354,7 +355,7 @@ InputState::InputState() noexcept
           &UnsuppressGamepadAnalogForGame) {}
 
 InputState::~InputState() {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     TakeSubclassInstallResult(true);
 }
 
@@ -379,13 +380,13 @@ InputState::InputState(
       unsuppressGamepadAnalog_{unsuppressGamepadAnalog} {}
 
 bool InputState::RegisterKey(std::uint8_t key) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     registeredKeys_.set(key);
     return true;
 }
 
 bool InputState::UnregisterKey(std::uint8_t key) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (!registeredKeys_.test(key)) {
         return false;
     }
@@ -394,13 +395,13 @@ bool InputState::UnregisterKey(std::uint8_t key) noexcept {
 }
 
 void InputState::ClearKeys() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     registeredKeys_.reset();
 }
 
 bool InputState::IsKeyPressed(std::uint8_t key) noexcept {
     {
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         if (!registeredKeys_.test(key)) {
             return false;
         }
@@ -416,7 +417,7 @@ bool InputState::RegisterGamepadButtons(
     if (buttons == 0 || userIndex >= kGamepadCount) {
         return false;
     }
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     registeredGamepadButtonMasks_[userIndex].set(buttons);
     return true;
 }
@@ -427,7 +428,7 @@ bool InputState::UnregisterGamepadButtons(
     if (buttons == 0 || userIndex >= kGamepadCount) {
         return false;
     }
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     auto& registeredMasks = registeredGamepadButtonMasks_[userIndex];
     if (!registeredMasks.test(buttons)) {
         return false;
@@ -437,7 +438,7 @@ bool InputState::UnregisterGamepadButtons(
 }
 
 void InputState::ClearGamepadButtons() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     for (auto& registeredMasks : registeredGamepadButtonMasks_) {
         registeredMasks.reset();
     }
@@ -450,7 +451,7 @@ bool InputState::AreGamepadButtonsPressed(
         return false;
     }
     {
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         if (!registeredGamepadButtonMasks_[userIndex].test(buttons)) {
             return false;
         }
@@ -504,7 +505,7 @@ bool InputState::ClearGamepadSuppressions() noexcept {
 }
 
 bool InputState::SuppressKey(std::uint8_t key) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (key == 0) {
         return false;
     }
@@ -528,7 +529,7 @@ bool InputState::InstallSubclassIfMissing() noexcept {
 }
 
 bool InputState::BeginMouseCapture() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     // Like SuppressKey, the capture stays set when the install fails, and the
     // next call retries the install.
     mouse_ = {};
@@ -541,7 +542,7 @@ bool InputState::BeginMouseCapture() noexcept {
 }
 
 InputState::MouseSnapshot InputState::PollMouse() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (!mouseCapturing_) {
         return {};
     }
@@ -556,14 +557,14 @@ InputState::MouseSnapshot InputState::PollMouse() noexcept {
 }
 
 bool InputState::EndMouseCapture() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     mouseCapturing_ = false;
     mouse_ = {};
     return true;
 }
 
 bool InputState::UnsuppressKey(std::uint8_t key) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (!suppressedKeys_.test(key)) {
         return false;
     }
@@ -572,7 +573,7 @@ bool InputState::UnsuppressKey(std::uint8_t key) noexcept {
 }
 
 bool InputState::ClearKeySuppressions() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     suppressedKeys_.reset();
     return true;
 }
@@ -614,7 +615,7 @@ void InputState::TakeSubclassInstallResult(bool abandon) noexcept {
     if (!subclassInstallPending_) {
         return;
     }
-    std::scoped_lock dispatchLock{subclassDispatchMutex};
+    platform::MutexLock dispatchLock{subclassDispatchMutex};
     SubclassRequest* const request =
         pendingSubclassRequest.load(std::memory_order_relaxed);
     if (request == nullptr || request->input != this) {
@@ -642,7 +643,7 @@ void InputState::TakeSubclassInstallResult(bool abandon) noexcept {
 }
 
 std::uint32_t InputState::BeginTextInput() noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (textInputSession_ != 0 || textInputWindowQuery_ == nullptr) {
         return 0;
     }
@@ -680,7 +681,7 @@ std::uint32_t InputState::BeginTextInput() noexcept {
 
 bool InputState::PollTextInput(
     std::uint32_t sessionId, TextInputSnapshot& snapshot) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     TakeSubclassInstallResult(false);
     if (sessionId == 0 || sessionId != textInputSession_) {
         return false;
@@ -721,7 +722,7 @@ bool InputState::PollTextInput(
 }
 
 bool InputState::EndTextInput(std::uint32_t sessionId) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     TakeSubclassInstallResult(false);
     if (sessionId == 0 || sessionId != textInputSession_) {
         return false;
@@ -759,7 +760,7 @@ bool InputState::FilterKeyboardMessage(
         default:
             return false;
     }
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     const auto key = static_cast<std::uint8_t>(wParam & 0xFFU);
     if (message == WM_KILLFOCUS || message == WM_NCDESTROY ||
         (message == WM_ACTIVATEAPP && wParam == FALSE)) {

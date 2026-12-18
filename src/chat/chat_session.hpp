@@ -111,6 +111,10 @@ private:
     // The caller holds connectionMutex_ through stopping and any credential deletion.
     void StopConnection(std::string_view eventKind) noexcept;
     void PushEvent(ChatEvent event) noexcept;
+    void PushStatusEvent(
+        std::string_view kind,
+        std::string_view code = {},
+        std::string_view message = {}) noexcept;
 
     mutable std::mutex stateMutex_;
     std::mutex eventMutex_;

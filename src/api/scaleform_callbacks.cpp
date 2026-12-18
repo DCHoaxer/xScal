@@ -11,6 +11,7 @@
 #include "datamanager/pip_boy_providers.hpp"
 #include "datamanager/pip_boy_stats_effects_provider.hpp"
 #include "datamanager/player_map_position_provider.hpp"
+#include "datamanager/server_info.hpp"
 #include "hook/movie_root_hook.hpp"
 #include "input/input_state.hpp"
 #include "platform/diagnostics.hpp"
@@ -66,6 +67,10 @@ constexpr std::string_view kPendingPipBoyInventoryPayload =
     R"json({"status":"pending","reason":"inventory"})json";
 constexpr std::string_view kPendingPipBoyCollectionsPayload =
     R"json({"status":"pending","reason":"collections"})json";
+constexpr std::string_view kPendingWorldPayload =
+    R"json({"status":"pending","reason":"world"})json";
+constexpr std::string_view kUnavailableWorldPayload =
+    R"json({"status":"unavailable"})json";
 constexpr std::string_view kInvalidRequestPayload =
     R"json({"status":"error","reason":"invalid_request"})json";
 constexpr std::string_view kFcmChatWidgetVendor = "FCMChatWidget";
@@ -255,10 +260,10 @@ struct ScaleformCallbackDefinition final {
     return true;
 }
 
-template <FileCommand Command>
-[[nodiscard]] bool HandleQueuedFileWrite(
+[[nodiscard]] bool QueueFileWriteCall(
     const ScaleformCall& call,
-    const ScaleformCallbackTargets& targets) noexcept {
+    const ScaleformCallbackTargets& targets,
+    FileCommand command) noexcept {
     call.result->SetBoolean(false);
     if (call.arguments == nullptr || call.argumentCount < 2) {
         return true;
@@ -273,9 +278,16 @@ template <FileCommand Command>
         return true;
     }
 
-    const auto status = targets.fileCommands.Submit(Command, data);
+    const auto status = targets.fileCommands.Submit(command, data);
     call.result->SetBoolean(status == FileCommandSubmitStatus::Accepted);
     return true;
+}
+
+template <FileCommand Command>
+[[nodiscard]] bool HandleQueuedFileWrite(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    return QueueFileWriteCall(call, targets, Command);
 }
 
 [[nodiscard]] bool HandleRuntimeInfo(
@@ -429,6 +441,26 @@ using StealthMeterRequest =
     }
 }
 
+template <datamanager::ServerReadStatus (*kBuildJson)(std::string&) noexcept>
+[[nodiscard]] bool HandleServerRead(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::string payload;
+    switch (kBuildJson(payload)) {
+        case datamanager::ServerReadStatus::Delivered:
+            if (call.result->SetString(payload)) {
+                return true;
+            }
+            return call.result->SetString(kInvalidRequestPayload);
+        case datamanager::ServerReadStatus::Unavailable:
+            return call.result->SetString(kUnavailableWorldPayload);
+        case datamanager::ServerReadStatus::Pending:
+            return call.result->SetString(kPendingWorldPayload);
+        default:
+            return call.result->SetString(kInvalidRequestPayload);
+    }
+}
+
 // Writes a Game.* provider result: the JSON, or the status payload the
 // request returned.
 // The JSON a Game.* call returns for status: the provider's payload when it
@@ -449,37 +481,15 @@ using StealthMeterRequest =
     }
 }
 
-[[nodiscard]] bool SetGameProviderResult(
-    const ScaleformCall& call,
-    std::string_view pendingPayload,
-    datamanager::GameProviderRequestStatus status,
-    std::string_view payload) noexcept {
-    if (call.result->SetString(
-            SelectGameProviderPayload(status, pendingPayload, payload))) {
-        return true;
-    }
-    return call.result->SetString(kInvalidRequestPayload);
-}
-
 // Provider payloads can be hundreds of KiB and Request copies them into the
 // caller's string, so each thread keeps the buffer of its last request. A
 // call nested on the same thread while the buffer is moved out finds it empty
 // and allocates its own.
 thread_local std::string providerPayloadBuffer;
 
-// Writes the result of the Game.* provider kProvider points to.
-template <auto kProvider, const std::string_view& kPendingPayload>
-[[nodiscard]] bool HandlePipBoyProvider(
-    const ScaleformCall& call,
-    const ScaleformCallbackTargets& targets) noexcept {
-    std::string payload = std::move(providerPayloadBuffer);
-    payload.clear();
-    const auto status = (targets.pipBoy.*kProvider).Request(payload);
-    const bool written =
-        SetGameProviderResult(call, kPendingPayload, status, payload);
-    providerPayloadBuffer = std::move(payload);
-    return written;
-}
+using ProviderJsonReader = std::string_view (*)(
+    datamanager::PipBoyProviders&,
+    std::string&) noexcept;
 
 // Requests the provider kProvider points to and returns the JSON its Game.*
 // call would return. The text is payload or a status constant.
@@ -489,6 +499,31 @@ template <auto kProvider, const std::string_view& kPendingPayload>
     std::string& payload) noexcept {
     const auto status = (providers.*kProvider).Request(payload);
     return SelectGameProviderPayload(status, kPendingPayload, payload);
+}
+
+// Writes the result of one Game.* provider; readJson selects the provider.
+[[nodiscard]] bool WriteProviderJson(
+    const ScaleformCall& call,
+    datamanager::PipBoyProviders& providers,
+    ProviderJsonReader readJson) noexcept {
+    std::string payload = std::move(providerPayloadBuffer);
+    payload.clear();
+    const std::string_view json = readJson(providers, payload);
+    const bool written = call.result->SetString(json) ||
+        call.result->SetString(kInvalidRequestPayload);
+    providerPayloadBuffer = std::move(payload);
+    return written;
+}
+
+// Writes the result of the Game.* provider kProvider points to.
+template <auto kProvider, const std::string_view& kPendingPayload>
+[[nodiscard]] bool HandlePipBoyProvider(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    return WriteProviderJson(
+        call,
+        targets.pipBoy,
+        &ReadPipBoyProviderJson<kProvider, kPendingPayload>);
 }
 
 struct GameObjectSource final {
@@ -601,15 +636,22 @@ struct GameObjectRequest final {
 
 using KeyOperation = bool (InputState::*)(std::uint8_t) noexcept;
 
+[[nodiscard]] bool RunKeyOperation(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets,
+    KeyOperation operation) noexcept {
+    std::uint8_t key{};
+    const bool succeeded = TryGetVirtualKeyArgument(call, key) &&
+        (targets.input.*operation)(key);
+    call.result->SetBoolean(succeeded);
+    return true;
+}
+
 template <KeyOperation kOperation>
 [[nodiscard]] bool HandleKeyOperation(
     const ScaleformCall& call,
     const ScaleformCallbackTargets& targets) noexcept {
-    std::uint8_t key{};
-    const bool succeeded = TryGetVirtualKeyArgument(call, key) &&
-        (targets.input.*kOperation)(key);
-    call.result->SetBoolean(succeeded);
-    return true;
+    return RunKeyOperation(call, targets, kOperation);
 }
 
 [[nodiscard]] bool HandleClearKeys(
@@ -629,15 +671,22 @@ template <KeyOperation kOperation>
 
 using GamepadAnalogOperation = bool (InputState::*)(std::uint32_t) noexcept;
 
+[[nodiscard]] bool RunGamepadAnalogOperation(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets,
+    GamepadAnalogOperation operation) noexcept {
+    std::uint32_t userIndex{};
+    call.result->SetBoolean(
+        TryGetControllerArgument(call, 1, userIndex) &&
+        (targets.input.*operation)(userIndex));
+    return true;
+}
+
 template <GamepadAnalogOperation kOperation>
 [[nodiscard]] bool HandleGamepadAnalogOperation(
     const ScaleformCall& call,
     const ScaleformCallbackTargets& targets) noexcept {
-    std::uint32_t userIndex{};
-    call.result->SetBoolean(
-        TryGetControllerArgument(call, 1, userIndex) &&
-        (targets.input.*kOperation)(userIndex));
-    return true;
+    return RunGamepadAnalogOperation(call, targets, kOperation);
 }
 
 [[nodiscard]] bool HandlePollGamepad(
@@ -804,17 +853,24 @@ using GamepadOperation = bool (InputState::*)(
     std::uint16_t,
     std::uint32_t) noexcept;
 
-template <GamepadOperation kOperation>
-[[nodiscard]] bool HandleGamepadOperation(
+[[nodiscard]] bool RunGamepadOperation(
     const ScaleformCall& call,
-    const ScaleformCallbackTargets& targets) noexcept {
+    const ScaleformCallbackTargets& targets,
+    GamepadOperation operation) noexcept {
     std::uint16_t buttons{};
     std::uint32_t userIndex{};
     const bool succeeded =
         TryGetGamepadArguments(call, buttons, userIndex) &&
-        (targets.input.*kOperation)(buttons, userIndex);
+        (targets.input.*operation)(buttons, userIndex);
     call.result->SetBoolean(succeeded);
     return true;
+}
+
+template <GamepadOperation kOperation>
+[[nodiscard]] bool HandleGamepadOperation(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    return RunGamepadOperation(call, targets, kOperation);
 }
 
 [[nodiscard]] bool HandleClearGamepadButtons(
@@ -972,7 +1028,108 @@ template <GamepadOperation kOperation>
     return SetPluginResult(result, *call.result);
 }
 
+constexpr std::string_view kDebugLogPrefix = "AS3: ";
+// someone will log from ENTER_FRAME sooner or later, keep it from eating the log
+constexpr std::uint32_t kDebugLogLinesPerSecond = 50;
+
+std::atomic<std::uint64_t> debugLogWindowStart{};
+std::atomic<std::uint32_t> debugLogLinesInWindow{};
+std::atomic<std::uint32_t> debugLogDroppedLines{};
+
+void AppendDebugLogValue(
+    const XScalScaleformValue& value,
+    std::string& text) {
+    char number[32]{};
+    switch (value.type) {
+        case XSCAL_SCALEFORM_VALUE_UNDEFINED:
+            text.append("undefined");
+            return;
+        case XSCAL_SCALEFORM_VALUE_BOOLEAN:
+            text.append(value.value.booleanValue != 0 ? "true" : "false");
+            return;
+        case XSCAL_SCALEFORM_VALUE_INT32:
+            std::snprintf(number, sizeof(number), "%d", value.value.int32Value);
+            break;
+        case XSCAL_SCALEFORM_VALUE_UINT32:
+            std::snprintf(number, sizeof(number), "%u", value.value.uint32Value);
+            break;
+        case XSCAL_SCALEFORM_VALUE_NUMBER:
+            std::snprintf(number, sizeof(number), "%.15g", value.value.numberValue);
+            break;
+        case XSCAL_SCALEFORM_VALUE_STRING:
+            text.append(value.value.stringValue, value.stringLength);
+            return;
+        default:
+            text.append("[value]");
+            return;
+    }
+    text.append(number);
+}
+
+// Debug.Log(...) - lets SWF mods print to xscal.log
+[[nodiscard]] bool WriteDebugLog(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    call.result->SetBoolean(false);
+    if (call.arguments == nullptr || call.argumentCount < 2) {
+        return true;
+    }
+
+    const std::uint64_t now = ::GetTickCount64();
+    if (now - debugLogWindowStart.load(std::memory_order_relaxed) >= 1000) {
+        debugLogWindowStart.store(now, std::memory_order_relaxed);
+        debugLogLinesInWindow.store(0, std::memory_order_relaxed);
+        const std::uint32_t dropped =
+            debugLogDroppedLines.exchange(0, std::memory_order_relaxed);
+        if (dropped != 0) {
+            DiagnosticLogFormat(
+                "AS3: dropped %u Debug.Log lines over the %u per second cap",
+                dropped,
+                kDebugLogLinesPerSecond);
+        }
+    }
+    if (debugLogLinesInWindow.fetch_add(1, std::memory_order_relaxed) >=
+        kDebugLogLinesPerSecond) {
+        debugLogDroppedLines.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    try {
+        std::string text;
+        const auto* arguments = static_cast<const std::byte*>(call.arguments);
+        // arg 0 is the call name
+        for (std::size_t index = 1; index < call.argumentCount; ++index) {
+            if (index > 1) {
+                text.push_back(' ');
+            }
+            XScalScaleformValue value{};
+            if (!DecodePluginArgument(
+                    arguments + index * layout::kFunctionArgumentSize, value)) {
+                text.append("[value]");
+                continue;
+            }
+            AppendDebugLogValue(value, text);
+            if (text.size() >= chat::kMaximumFcmLogLineBytes) {
+                break;
+            }
+        }
+
+        // reuse the chat line cleanup, it already strips control chars and trims
+        std::string line;
+        if (!chat::BuildChatLogLine(kDebugLogPrefix, text, line)) {
+            DiagnosticLog("AS3: Debug.Log text is not valid UTF-8");
+            return true;
+        }
+        DiagnosticLog(line.c_str());
+    } catch (...) {
+        return true;
+    }
+    call.result->SetBoolean(true);
+    return true;
+}
+
 constexpr std::array kScaleformCallbacks{
+    ScaleformCallbackDefinition{"Debug.Log", &WriteDebugLog},
     ScaleformCallbackDefinition{"Game.Camera", &HandleCamera},
     ScaleformCallbackDefinition{
         "Game.Clock",
@@ -1074,6 +1231,12 @@ constexpr std::array kScaleformCallbacks{
     ScaleformCallbackDefinition{
         "Input.UnsuppressKey",
         &HandleKeyOperation<&InputState::UnsuppressKey>},
+    ScaleformCallbackDefinition{
+        "Server.GetPlayers",
+        &HandleServerRead<&datamanager::BuildPlayersJson>},
+    ScaleformCallbackDefinition{
+        "Server.GetWorldId",
+        &HandleServerRead<&datamanager::BuildWorldIdJson>},
     ScaleformCallbackDefinition{"log", &LogChatMessage},
     ScaleformCallbackDefinition{
         "writeBlockFile",

@@ -13,6 +13,9 @@ set(XSCAL_YYJSON_DIR "" CACHE PATH
     "Directory containing yyjson.c and yyjson.h")
 set(XSCAL_LIBDEFLATE_DIR "" CACHE PATH
     "Directory containing libdeflate.h and lib/ of libdeflate 1.22")
+# Dev build for plugin authors: loads unsigned plugins only, skips signed
+# ones, and puts a watermark on screen.
+option(XSCAL_DEV_BUILD "Build the development dxgi.dll that loads only unsigned plugins" OFF)
 
 if(NOT EXISTS "${XSCAL_SDK_INCLUDE_DIR}/xscal/plugin_api.h")
     message(FATAL_ERROR "Set XSCAL_SDK_INCLUDE_DIR to the xScal plugin SDK include directory")
@@ -84,6 +87,7 @@ set(XSCAL_CORE_SOURCES
     src/datamanager/pip_boy_inventory_snapshot.cpp
     src/datamanager/pip_boy_collections_snapshot.cpp
     src/datamanager/pip_boy_special_snapshot.cpp
+    src/datamanager/server_info.cpp
     src/platform/diagnostics.cpp
     src/platform/native_access.cpp
     src/platform/rtti_vtables.cpp
@@ -215,6 +219,11 @@ set(XSCAL_VERSION_MAJOR "${CMAKE_MATCH_1}")
 set(XSCAL_VERSION_MINOR "${CMAKE_MATCH_2}")
 set(XSCAL_VERSION_PATCH "${CMAKE_MATCH_3}")
 set(XSCAL_VERSION "${XSCAL_VERSION_MAJOR}.${XSCAL_VERSION_MINOR}.${XSCAL_VERSION_PATCH}")
+if(XSCAL_DEV_BUILD)
+    set(XSCAL_FILE_DESCRIPTION "xScal development build for Fallout 76 plugin authors")
+else()
+    set(XSCAL_FILE_DESCRIPTION "xScal Scaleform extender and plugin loader for Fallout 76")
+endif()
 configure_file(src/dxgi_version.rc.in "${XSCAL_BUILD_INFO_DIR}/dxgi_version.rc" @ONLY)
 
 add_library(dxgi SHARED
@@ -240,6 +249,10 @@ target_compile_definitions(dxgi PRIVATE
     # their own yyjson copies.
     YYJSON_DISABLE_INCR_READER=1
     YYJSON_DISABLE_UTILS=1)
+if(XSCAL_DEV_BUILD)
+    target_compile_definitions(dxgi PRIVATE XSCAL_DEV_BUILD=1)
+    target_sources(dxgi PRIVATE src/modules/core/dev_watermark.cpp)
+endif()
 target_include_directories(dxgi PRIVATE
     src
     "${XSCAL_SDK_INCLUDE_DIR}"

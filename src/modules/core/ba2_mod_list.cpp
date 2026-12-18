@@ -1,5 +1,6 @@
 #include "modules/core/ba2_mod_list.hpp"
 
+#include "common/crc32_table.hpp"
 #include <Windows.h>
 
 #include <algorithm>
@@ -159,20 +160,6 @@ struct ListLocation final {
     return lf > crlf ? std::string_view("\n") : std::string_view("\r\n");
 }
 
-// The standard CRC-32 table (polynomial 0xEDB88320), the one at 0x1444E0DE0 in Steam 1.7.28.11.
-[[nodiscard]] std::array<std::uint32_t, 256> MakeCrcTable() noexcept {
-    std::array<std::uint32_t, 256> table{};
-    for (std::uint32_t i = 0; i < 256; ++i) {
-        std::uint32_t value = i;
-        for (int bit = 0; bit < 8; ++bit)
-            value = (value & 1) != 0 ? (value >> 1) ^ 0xEDB88320u : value >> 1;
-        table[i] = value;
-    }
-    return table;
-}
-
-const std::array<std::uint32_t, 256> kCrcTable = MakeCrcTable();
-
 [[nodiscard]] char MapPathByte(char c) noexcept {
     if (c == '/')
         return '\\';
@@ -187,7 +174,7 @@ const std::array<std::uint32_t, 256> kCrcTable = MakeCrcTable();
         const char mapped = MapPathByte(c);
         if (mapped == 0)
             break;
-        crc = (crc >> 8) ^ kCrcTable[(crc ^ static_cast<std::uint32_t>(static_cast<std::int32_t>(mapped))) & 0xFF];
+        crc = (crc >> 8) ^ sf::kCrc32Table[(crc ^ static_cast<std::uint32_t>(static_cast<std::int32_t>(mapped))) & 0xFF];
     }
     return crc;
 }

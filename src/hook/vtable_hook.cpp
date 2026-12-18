@@ -1,6 +1,7 @@
 #include "hook/vtable_hook.hpp"
 
 #include "platform/diagnostics.hpp"
+#include "platform/mutex_lock.hpp"
 #include "platform/native_access.hpp"
 #include "platform/windows_memory.hpp"
 
@@ -104,7 +105,7 @@ VtableHookStatus VtableHook::InstallSlot(
     std::uintptr_t slotOffset,
     std::uintptr_t moduleBase,
     void* hook) noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (state_ != State::Inactive) {
         return VtableHookStatus::AlreadyActive;
     }
@@ -188,7 +189,8 @@ VtableHookStatus VtableHook::InstallSlot(
 }
 
 VtableHookStatus VtableHook::Restore() noexcept {
-    std::scoped_lock lock{mutex_};
+    // std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     if (state_ == State::Inactive) {
         return VtableHookStatus::NotActive;
     }
@@ -230,17 +232,17 @@ VtableHookStatus VtableHook::Restore() noexcept {
 }
 
 bool VtableHook::IsActive() const noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     return state_ == State::Active;
 }
 
 void** VtableHook::SlotAddress() const noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     return state_ == State::Active ? slot_ : nullptr;
 }
 
 MovieRootGetVariable VtableHook::Original() const noexcept {
-    std::scoped_lock lock{mutex_};
+    platform::MutexLock lock{mutex_};
     return state_ == State::Active
         ? reinterpret_cast<MovieRootGetVariable>(original_)
         : nullptr;

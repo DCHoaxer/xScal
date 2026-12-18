@@ -44,6 +44,50 @@ bool PipBoyStatusSlice::Build(
         runtime.status, json, hasWeaponDamage ? &weaponDamage : nullptr);
 }
 
+PipBoySliceProviderBase::PipBoySliceProviderBase(
+    JsonResultCache::TickFn cacheTick) noexcept
+    : cache_(cacheTick) {}
+
+bool PipBoySliceProviderBase::IsActive() const noexcept {
+    std::shared_lock lock{lifecycleMutex_};
+    return installed_;
+}
+
+GameProviderRequestStatus PipBoySliceProviderBase::Request(
+    std::string& json) noexcept {
+    json.clear();
+
+    std::shared_lock lifecycleLock{lifecycleMutex_};
+    if (!installed_) {
+        return GameProviderRequestStatus::Inactive;
+    }
+    if (const auto hit = cache_.CopyFresh(json);
+        hit != JsonResultCache::Lookup::Miss) {
+        return hit == JsonResultCache::Lookup::Hit
+            ? GameProviderRequestStatus::Delivered
+            : GameProviderRequestStatus::SnapshotUnavailable;
+    }
+
+    // One build at a time: callers that missed together wait here and
+    // then read the result of the first build instead of each reading
+    // the game again.
+    std::scoped_lock buildLock{buildMutex_};
+    if (const auto hit = cache_.CopyFresh(json);
+        hit != JsonResultCache::Lookup::Miss) {
+        return hit == JsonResultCache::Lookup::Hit
+            ? GameProviderRequestStatus::Delivered
+            : GameProviderRequestStatus::SnapshotUnavailable;
+    }
+
+    if (!BuildJson(json)) {
+        json.clear();
+        cache_.StoreFailure();
+        return GameProviderRequestStatus::SnapshotUnavailable;
+    }
+    cache_.Store(json);
+    return GameProviderRequestStatus::Delivered;
+}
+
 PipBoyProviders::PipBoyProviders(
     platform::VirtualQueryFn virtualQuery,
     JsonResultCache::TickFn cacheTick) noexcept

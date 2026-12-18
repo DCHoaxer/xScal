@@ -97,12 +97,29 @@ std::vector<Hash> onlineBuilds;
     return std::memchr(text, '\0', sizeof(text)) != nullptr;
 }
 
-// Runs every check on a parsed signature. hashContent hashes the signed bytes
-// and returns an NTSTATUS, so files and memory share one implementation.
-template <typename HashContent>
+// The signed bytes: an open file when file is set, otherwise a memory range.
+struct SignedContent final {
+    HANDLE file;
+    const void* data;
+    std::size_t size;
+};
+
+[[nodiscard]] long HashContent(
+    const SignedContent& content,
+    std::uint64_t& size,
+    Hash& hash) noexcept {
+    if (content.file != nullptr) {
+        return HashFile(content.file, size, hash);
+    }
+    size = content.size;
+    return HashBytes(content.data, content.size, hash);
+}
+
+// Runs every check on a parsed signature, so files and memory share one
+// implementation.
 [[nodiscard]] SignatureResult CheckSignature(
     const PluginSignature& file,
-    HashContent&& hashContent) noexcept {
+    const SignedContent& content) noexcept {
     SignatureResult result{};
     const DeveloperCertificate& certificate = file.certificate;
     if (std::memcmp(file.magic, kSignatureMagic, sizeof(file.magic)) != 0 ||
@@ -157,7 +174,7 @@ template <typename HashContent>
     }
 
     std::uint64_t contentSize = 0;
-    status = hashContent(contentSize, result.fileHash);
+    status = HashContent(content, contentSize, result.fileHash);
     if (status < 0)
         return failWithStatus(status, SignatureCheck::CryptoError);
     if (contentSize != file.fileSize ||
@@ -315,19 +332,14 @@ SignatureResult CheckPluginFile(HANDLE dllFile, HANDLE signatureFile) noexcept {
         result.error = ::GetLastError();
         return result;
     }
-    return CheckSignature(file, [dllFile](std::uint64_t& size, Hash& hash) noexcept {
-        return HashFile(dllFile, size, hash);
-    });
+    return CheckSignature(file, SignedContent{dllFile, nullptr, 0});
 }
 
 SignatureResult CheckSignedData(
     const void* data,
     std::size_t size,
     const PluginSignature& signature) noexcept {
-    return CheckSignature(signature, [data, size](std::uint64_t& hashedSize, Hash& hash) noexcept {
-        hashedSize = size;
-        return HashBytes(data, size, hash);
-    });
+    return CheckSignature(signature, SignedContent{nullptr, data, size});
 }
 
 SignatureCheck CheckRootSignedData(

@@ -19,6 +19,7 @@
 #include "modules/core/perf_panel.hpp"
 #include "modules/core/plugin_settings_menu.hpp"
 #include "plugins/plugins.hpp"
+#include "datamanager/server_info.hpp"
 #include "sync/proto_sync.hpp"
 
 #include <algorithm>
@@ -221,12 +222,16 @@ void ShowAddressLibraryError(
         L"xScal tried to read the Address Library and immediately regretted being born. "
         L"Missing or invalid Address Library for this runtime.";
     try {
-        const std::wstring message =
-            L"Oh no. The Address Library has flatlined.\n\n"
-            L"Fallout 76 runtime: " + std::wstring(runtime.data()) + L"\n\n" +
-            (serverText.empty() ? std::wstring(defaultText) : serverText) + L"\n\n" +
-            (alwaysText.empty() ? std::wstring() : alwaysText + L"\n\n") +
-            L"xScal features are now taking an unpaid vacation for this session.";
+        std::wstring message = L"Oh no. The Address Library has flatlined.\n\nFallout 76 runtime: ";
+        message += runtime.data();
+        message += L"\n\n";
+        message += serverText.empty() ? std::wstring_view{defaultText} : std::wstring_view{serverText};
+        message += L"\n\n";
+        if (!alwaysText.empty()) {
+            message += alwaysText;
+            message += L"\n\n";
+        }
+        message += L"xScal features are now taking an unpaid vacation for this session.";
         platform.messageBox(nullptr, message.c_str(), L"xScal", MB_OK | MB_ICONEXCLAMATION);
     } catch (...) {
         platform.messageBox(
@@ -876,6 +881,8 @@ VtableHookStatus Runtime::Initialize(
         profile.kind == TargetKind::Steam,
         profile.protoSync,
         moduleBase);
+    // Server.* reads the same world records as protoSync, on any platform.
+    datamanager::ConfigureServerInfo(profile.protoSync, moduleBase);
 
     callbackRouter_.SetTargetKind(profile.kind);
     const auto bridgeStatus = controller_.Install(

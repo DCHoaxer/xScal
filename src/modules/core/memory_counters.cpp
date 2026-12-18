@@ -369,8 +369,8 @@ void InstallResourceCounters(ID3D11Device* device) noexcept {
     // set would show wrong shares.
     countersInstalled.store(buffers && textures1D && textures2D && textures3D,
         std::memory_order_relaxed);
-    DiagnosticLogFormat("xScal perf panel: resource creation hooks %s",
-        countersInstalled.load(std::memory_order_relaxed) ? "installed" : "incomplete");
+    if (!countersInstalled.load(std::memory_order_relaxed))
+        DiagnosticLog("xScal perf panel: resource creation hooks incomplete; VRAM kinds are not shown");
 }
 
 bool ResourceCountersInstalled() noexcept {

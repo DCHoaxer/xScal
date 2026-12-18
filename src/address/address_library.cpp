@@ -479,12 +479,13 @@ LoadStatus Library::Parse(
                     ? EntryKind::Address
                     : EntryKind::Constant});
         }
-        std::sort(
-            entries_.begin(),
-            entries_.end(),
-            [](const Entry& left, const Entry& right) {
-                return left.id < right.id;
-            });
+        // Heap sort keeps the code smaller than std::sort. Equal ids are
+        // rejected by the adjacent_find below, so their order is not observed.
+        const auto byId = [](const Entry& left, const Entry& right) {
+            return left.id < right.id;
+        };
+        std::make_heap(entries_.begin(), entries_.end(), byId);
+        std::sort_heap(entries_.begin(), entries_.end(), byId);
     } catch (...) {
         wipeRecords();
         entries_.clear();

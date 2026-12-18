@@ -2,6 +2,7 @@
 
 #include "config/target_profile.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -27,11 +28,16 @@ struct WorldAddresses final {
 [[nodiscard]] std::uint64_t NameKey(std::string_view name) noexcept;
 [[nodiscard]] std::uint64_t WorldKey(std::uint64_t worldId) noexcept;
 
+inline constexpr std::size_t kMaximumPlayerNameLength = 64;
+
 struct WorldPlayer final {
     std::uint32_t playerId{};
     std::uint64_t accountKey{};
     std::uint64_t nameKey{};
     bool isLocal{};
+    // Fixed buffer: ReadWorldPlayers fills it from noexcept map visitors.
+    // Empty when the record has no readable name.
+    std::array<char, kMaximumPlayerNameLength + 1> name{};
 };
 
 // The game keeps this ID after the player leaves the world.

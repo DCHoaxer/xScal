@@ -219,7 +219,7 @@ enum class PartCheck {
 // Adds the revocations to the signature checks. Does nothing after the first
 // call.
 void ApplyCachedRevocations() noexcept;
-void ApplyRevocations(const Revocations& revocations) noexcept;
+void ApplyRevocations(Revocations revocations) noexcept;
 
 struct OnlineRejection final {
     const char* reason{};

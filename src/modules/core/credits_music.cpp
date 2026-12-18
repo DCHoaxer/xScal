@@ -1,5 +1,6 @@
 #include "modules/core/credits_music.hpp"
 
+#include "modules/core/address_resolve.hpp"
 #include "platform/diagnostics.hpp"
 #include "plugins/plugins.hpp"
 #include "xscal/address_ids.h"
@@ -37,8 +38,7 @@ const char* replacedPath = nullptr;
 template <typename T>
 bool resolve(const XScalAddressLibraryV1& library, std::uint64_t id, T& value) noexcept {
     std::uintptr_t address{};
-    if (library.resolveAddress == nullptr || !library.resolveAddress(library.context, id, &address) ||
-        address == 0) {
+    if (!ResolveAddressValue(library, id, address)) {
         return false;
     }
     value = reinterpret_cast<T>(address);

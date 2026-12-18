@@ -1,6 +1,7 @@
 #include "input/hid_gamepad.hpp"
 
 #include "platform/diagnostics.hpp"
+#include "platform/mutex_lock.hpp"
 
 #include <Windows.h>
 #include <SetupAPI.h>
@@ -431,7 +432,7 @@ class HidGamepadReader final {
 public:
     [[nodiscard]] std::size_t CountGamepads() noexcept {
         StartIfStopped();
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         return stateCount_;
     }
 
@@ -439,7 +440,7 @@ public:
         std::size_t padIndex,
         InputState::GamepadSnapshot& snapshot) noexcept {
         StartIfStopped();
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         if (padIndex >= stateCount_ || !states_[padIndex].connected) {
             return false;
         }
@@ -451,7 +452,7 @@ public:
         std::size_t padIndex,
         InputState::GamepadSnapshot& snapshot) noexcept {
         StartIfStopped();
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         for (std::size_t index = 0; index < stateCount_; ++index) {
             if (!isBluetoothDualShock4_[index]) {
                 continue;
@@ -694,7 +695,7 @@ private:
     }
 
     void PublishStates() noexcept {
-        std::scoped_lock lock{mutex_};
+        platform::MutexLock lock{mutex_};
         stateCount_ = gamepads_.size();
         for (std::size_t index = 0; index < stateCount_; ++index) {
             const Gamepad& gamepad = *gamepads_[index];

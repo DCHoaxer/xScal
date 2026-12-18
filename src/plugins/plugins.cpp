@@ -1026,6 +1026,19 @@ void LoadModule(const std::wstring& path) {
             path.c_str(), ::GetLastError());
         return;
     }
+#if XSCAL_DEV_BUILD
+    // Dev build skips anything signed on purpose, so nobody ends up playing
+    // on it with their normal plugins.
+    if (signatureFile.IsOpen()) {
+        DiagnosticLogFormatImmediate(
+            "xScal plugin '%ls': skipped, the development build loads only unsigned plugins",
+            path.c_str());
+        return;
+    }
+    // No cert here: developer stays 0 and the empty prefix lets any ID through.
+    signing::SignatureResult signature{};
+    signature.check = signing::SignatureCheck::Valid;
+#else
     const signing::SignatureResult signature =
         signing::CheckPluginFile(dllFile.Get(), signatureFile.Get());
     signatureFile.Close();
@@ -1033,6 +1046,7 @@ void LoadModule(const std::wstring& path) {
         LogSignatureRejection(path, signature);
         return;
     }
+#endif
 
     const HMODULE library = ::LoadLibraryExW(path.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -1138,9 +1152,15 @@ void LoadModule(const std::wstring& path) {
             pluginCreateDeviceAndSwapChain = descriptor.createDeviceAndSwapChain;
             graphicsPluginName = module.descriptor.name;
         }
+#if XSCAL_DEV_BUILD
+        DiagnosticLogFormatImmediate(
+            "xScal module '%s' (%s): loaded without a signature (development build)",
+            descriptor.id, descriptor.name);
+#else
         DiagnosticLogFormatImmediate(
             "xScal module '%s' (%s): loaded (developer %u)",
             descriptor.id, descriptor.name, signature.developerId);
+#endif
     } else {
         DiagnosticLogFormatImmediate(
             "xScal module '%s': load declined", descriptor.id);
@@ -1466,8 +1486,14 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
         // The Frame Generation module loads first, so it is the graphics
         // provider and an old Fallout76_DLSSFrameGen.dll left in Plugins is
         // rejected as a duplicate module ID.
+#if XSCAL_DEV_BUILD
+        // Framegen is signed too, so the dev build just leaves it out.
+        DiagnosticLogImmediate(
+            "xScal: development build; signed plugins and Frame Generation are not loaded");
+#else
         const std::wstring framegenPath = modules::framegen::ExtractPack();
         if (!framegenPath.empty()) LoadModule(framegenPath);
+#endif
         const std::wstring directory(searchPath.c_str(), searchPath.length - 5);
         std::vector<std::wstring> paths;
         WIN32_FIND_DATAW file{};
@@ -1554,7 +1580,9 @@ void InstallCreationHooks(HMODULE executable, bool (*initialize)() noexcept) noe
     }
     // The Frame Generation module needs the D3D11 creation hooks too; its DLL
     // exists only after LoadModules extracts Framegen.Pack2.
+#if !XSCAL_DEV_BUILD
     if (!hasCandidates) hasCandidates = modules::framegen::PackExists();
+#endif
     if (!hasCandidates) return;
     HMODULE pinned{};
     if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,

@@ -19,19 +19,42 @@
 
 namespace sf::datamanager {
 
+// Lock and cache state shared by every PipBoySliceProvider. Request lives in
+// pip_boy_providers.cpp so it is compiled once instead of once per slice.
+class PipBoySliceProviderBase {
+public:
+    [[nodiscard]] bool IsActive() const noexcept;
+
+    [[nodiscard]] GameProviderRequestStatus Request(
+        std::string& json) noexcept;
+
+protected:
+    explicit PipBoySliceProviderBase(
+        JsonResultCache::TickFn cacheTick) noexcept;
+    ~PipBoySliceProviderBase() = default;
+
+    PipBoySliceProviderBase(const PipBoySliceProviderBase&) = delete;
+    PipBoySliceProviderBase& operator=(const PipBoySliceProviderBase&) = delete;
+
+    // Called with the lifecycle lock shared and the build mutex held.
+    [[nodiscard]] virtual bool BuildJson(std::string& json) noexcept = 0;
+
+    mutable std::shared_mutex lifecycleMutex_;
+    std::mutex buildMutex_;
+    bool installed_{};
+    JsonResultCache cache_;
+};
+
 // A Game.* provider that resolves its runtime once at install and builds
 // the JSON from it on request. Slice names the runtime type and supplies
 // static Resolve and Build functions.
 template <typename Slice>
-class PipBoySliceProvider final {
+class PipBoySliceProvider final : public PipBoySliceProviderBase {
 public:
     explicit PipBoySliceProvider(
         platform::VirtualQueryFn virtualQuery = &::VirtualQuery,
         JsonResultCache::TickFn cacheTick = nullptr) noexcept
-        : virtualQuery_(virtualQuery), cache_(cacheTick) {}
-
-    PipBoySliceProvider(const PipBoySliceProvider&) = delete;
-    PipBoySliceProvider& operator=(const PipBoySliceProvider&) = delete;
+        : PipBoySliceProviderBase(cacheTick), virtualQuery_(virtualQuery) {}
 
     [[nodiscard]] bool Install(
         const TargetProfile& profile,
@@ -64,53 +87,13 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool IsActive() const noexcept {
-        std::shared_lock lock{lifecycleMutex_};
-        return installed_;
-    }
-
-    [[nodiscard]] GameProviderRequestStatus Request(
-        std::string& json) noexcept {
-        json.clear();
-
-        std::shared_lock lifecycleLock{lifecycleMutex_};
-        if (!installed_) {
-            return GameProviderRequestStatus::Inactive;
-        }
-        if (const auto hit = cache_.CopyFresh(json);
-            hit != JsonResultCache::Lookup::Miss) {
-            return hit == JsonResultCache::Lookup::Hit
-                ? GameProviderRequestStatus::Delivered
-                : GameProviderRequestStatus::SnapshotUnavailable;
-        }
-
-        // One build at a time: callers that missed together wait here and
-        // then read the result of the first build instead of each reading
-        // the game again.
-        std::scoped_lock buildLock{buildMutex_};
-        if (const auto hit = cache_.CopyFresh(json);
-            hit != JsonResultCache::Lookup::Miss) {
-            return hit == JsonResultCache::Lookup::Hit
-                ? GameProviderRequestStatus::Delivered
-                : GameProviderRequestStatus::SnapshotUnavailable;
-        }
-
-        if (!Slice::Build(runtime_, json)) {
-            json.clear();
-            cache_.StoreFailure();
-            return GameProviderRequestStatus::SnapshotUnavailable;
-        }
-        cache_.Store(json);
-        return GameProviderRequestStatus::Delivered;
-    }
-
 private:
+    [[nodiscard]] bool BuildJson(std::string& json) noexcept override {
+        return Slice::Build(runtime_, json);
+    }
+
     platform::VirtualQueryFn virtualQuery_{};
-    mutable std::shared_mutex lifecycleMutex_;
-    std::mutex buildMutex_;
     typename Slice::Runtime runtime_{};
-    bool installed_{};
-    JsonResultCache cache_;
 };
 
 struct PipBoySpecialSlice final {

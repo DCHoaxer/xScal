@@ -1,5 +1,7 @@
 #include "input/scepad_report.hpp"
 
+#include "common/crc32_table.hpp"
+
 #include <array>
 
 namespace sf {
@@ -100,19 +102,6 @@ constexpr std::uint8_t kStickCentre = 0x80;
     return kHatReleased;
 }
 
-[[nodiscard]] constexpr std::array<std::uint32_t, 256> MakeCrcTable() noexcept {
-    std::array<std::uint32_t, 256> table{};
-    for (std::uint32_t i = 0; i < table.size(); ++i) {
-        std::uint32_t value = i;
-        for (int bit = 0; bit < 8; ++bit) {
-            value = (value & 1U) != 0 ? (value >> 1U) ^ 0xEDB88320U : value >> 1U;
-        }
-        table[i] = value;
-    }
-    return table;
-}
-
-constexpr std::array<std::uint32_t, 256> kCrcTable = MakeCrcTable();
 constexpr std::uint8_t kInputReportCrcSeed = 0xA1;
 
 }  // namespace
@@ -218,7 +207,7 @@ std::uint32_t ScePadBluetoothReportCrc(
     std::span<const std::uint8_t> report) noexcept {
     std::uint32_t crc = 0xFFFFFFFFU;
     const auto add = [&crc](std::uint8_t byte) noexcept {
-        crc = (crc >> 8U) ^ kCrcTable[(crc ^ byte) & 0xFFU];
+        crc = (crc >> 8U) ^ kCrc32Table[(crc ^ byte) & 0xFFU];
     };
     add(kInputReportCrcSeed);
     const std::size_t covered = report.size() >= 4 ? report.size() - 4 : 0;

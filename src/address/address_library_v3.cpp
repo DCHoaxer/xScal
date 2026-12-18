@@ -1,6 +1,7 @@
 #include "address/address_library_v3.hpp"
 
 #include "common/json.hpp"
+#include "common/string_head.hpp"
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
 #include "platform/win32_file.hpp"
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace sf::address::v3 {
 namespace {
@@ -117,7 +119,8 @@ constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocat
         if ((index < 2) == (dot == std::string_view::npos)) {
             return false;
         }
-        if (!ParseDecimal(text.substr(0, dot), 255, parts[index])) {
+        // if (!ParseDecimal(text.substr(0, dot), 255, parts[index])) {
+        if (!ParseDecimal(Head(text, dot), 255, parts[index])) {
             return false;
         }
         if (index < 2) {
@@ -140,7 +143,7 @@ constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocat
         if ((index < 3) == (dot == std::string_view::npos)) {
             return false;
         }
-        if (!ParseDecimal(text.substr(0, dot), 65535, parts[index])) {
+        if (!ParseDecimal(Head(text, dot), 65535, parts[index])) {
             return false;
         }
         if (index < 3) {
@@ -168,7 +171,8 @@ constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocat
         return false;
     }
     std::uint32_t result = 0;
-    for (const char character : text.substr(2)) {
+    text.remove_prefix(2);
+    for (const char character : text) {
         const int digit = HexValue(character);
         if (digit < 0) {
             return false;
@@ -388,7 +392,7 @@ constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocat
 
 [[nodiscard]] bool IsDatabaseUrl(std::string_view url) noexcept {
     if (url.size() <= kDatabasePathPrefix.size() || url.size() > 200 ||
-        url.substr(0, kDatabasePathPrefix.size()) != kDatabasePathPrefix ||
+        !url.starts_with(kDatabasePathPrefix) ||
         url.find("..") != std::string_view::npos) {
         return false;
     }
@@ -788,7 +792,7 @@ Revocations onlineRevocations;
 BOOL CALLBACK LoadRevocationsOnce(PINIT_ONCE, PVOID, PVOID*) noexcept {
     Revocations cached;
     if (LoadCachedRevocations(cached)) {
-        ApplyRevocations(cached);
+        ApplyRevocations(std::move(cached));
     }
     return TRUE;
 }
@@ -872,25 +876,29 @@ template <class T, class Parse>
     ::AcquireSRWLockExclusive(&cache.lock);
     bool accepted = false;
     try {
+        bool usable = false;
         if (hasKey && cache.filled && cache.key == key) {
-            accepted = cache.accepted;
-            if (accepted) {
-                out = cache.value;
-            }
+            usable = true;
         } else {
             std::string text;
             if (ReadCacheFile(relative, text)) {
                 T parsed{};
-                accepted = parse(text, parsed);
+                const bool parsedOk = parse(text, parsed);
                 cache.filled = hasKey;
                 cache.key = key;
-                cache.accepted = accepted;
-                cache.value = accepted ? parsed : T{};
-                if (accepted) {
-                    out = std::move(parsed);
-                }
+                cache.accepted = parsedOk;
+                cache.value = parsedOk ? std::move(parsed) : T{};
+                usable = true;
             } else {
                 cache.filled = false;
+            }
+        }
+        if (usable) {
+            accepted = cache.accepted;
+            if (accepted) {
+                // Construct a copy and move it in: the move assignment is
+                // shared with other callers, a copy assignment is not.
+                out = T(cache.value);
             }
         }
     } catch (...) {
@@ -1294,13 +1302,13 @@ void ApplyCachedRevocations() noexcept {
     (void)::InitOnceExecuteOnce(&revocationsOnce, &LoadRevocationsOnce, nullptr, nullptr);
 }
 
-void ApplyRevocations(const Revocations& revocations) noexcept {
+void ApplyRevocations(Revocations revocations) noexcept {
     try {
         std::vector<std::uint32_t> developers;
         std::vector<Hash> hashes;
         for (const auto& developer : revocations.developers) developers.push_back(developer.id);
         for (const auto& entry : revocations.pluginHashes) hashes.push_back(entry.sha256);
-        onlineRevocations = revocations;
+        onlineRevocations = std::move(revocations);
         if (!plugins::signing::SetOnlineRevocations(developers, hashes)) {
             onlineRevocations = {};
             DiagnosticLog("Address Library: online revocations could not be applied (out of memory)");
@@ -1308,9 +1316,9 @@ void ApplyRevocations(const Revocations& revocations) noexcept {
         }
         DiagnosticLogFormat(
             "Address Library: online revocations sequence %llu (%zu developers, %zu plugin builds)",
-            static_cast<unsigned long long>(revocations.sequence),
-            revocations.developers.size(),
-            revocations.pluginHashes.size());
+            static_cast<unsigned long long>(onlineRevocations.sequence),
+            onlineRevocations.developers.size(),
+            onlineRevocations.pluginHashes.size());
     } catch (...) {
         onlineRevocations = {};
         (void)plugins::signing::SetOnlineRevocations({}, {});

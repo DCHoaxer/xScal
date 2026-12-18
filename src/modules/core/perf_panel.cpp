@@ -123,8 +123,6 @@ struct PanelState final {
     LARGE_INTEGER lastSample{};
     // The panel key after ResolvePanelKey.
     std::uint8_t key{};
-    DXGI_FORMAT loggedFormat{DXGI_FORMAT_UNKNOWN};
-    bool loggedOtherDevice{};
     std::uint32_t outputWidth{};
     std::uint32_t outputHeight{};
     // Inspect-mode cursor in panel pixels.
@@ -367,12 +365,9 @@ void ToggleSelectedPlugin(PanelState& state) noexcept {
         const std::wstring off = on + L"_disabled";
         const std::wstring& from = plugin.enabled ? on : off;
         const std::wstring& to = plugin.enabled ? off : on;
-        if (!::MoveFileExW(from.c_str(), to.c_str(), 0)) {
+        if (!::MoveFileExW(from.c_str(), to.c_str(), 0))
             DiagnosticLogFormat("xScal perf panel: could not rename '%ls' to '%ls' (%lu)",
                 from.c_str(), to.c_str(), ::GetLastError());
-        } else {
-            DiagnosticLogFormat("xScal perf panel: renamed '%ls' to '%ls'", from.c_str(), to.c_str());
-        }
     } catch (...) {
     }
     ReadPlugins(state);
@@ -535,7 +530,6 @@ struct InstalledSwf final {
         result.erase(std::unique(result.begin(), result.end(),
                          [](const InstalledSwf& a, const InstalledSwf& b) { return a.lower == b.lower; }),
             result.end());
-        DiagnosticLogFormat("xScal perf panel: %zu interface SWFs found for the HUD mods list", result.size());
         return result;
     }();
     return names;
@@ -580,6 +574,38 @@ struct InstalledSwf final {
     }
 }
 
+// Writes the lines back to hudmodloader.ini; each line keeps its own line break.
+[[nodiscard]] bool WriteHudModFile(platform::ExecutableRelativePath& path, const std::vector<std::string>& lines) {
+    std::string text;
+    for (const std::string& each : lines)
+        text += each;
+    return platform::WriteFileAtomically(path, text);
+}
+
+// Turns a mod line off: a ; before its first character.
+void CommentOut(std::string& line) {
+    const std::size_t first = line.find_first_not_of(" \t");
+    line.insert(first == std::string::npos ? 0 : first, 1, ';');
+}
+
+struct ModLine final {
+    std::string_view name;
+    bool enabled{};
+};
+
+// The mod a line of hudmodloader.ini names, or nothing for an empty line or a section name.
+// A line is "Name[,loadType[,loose]]", commented out with ; when the mod is off.
+[[nodiscard]] std::optional<ModLine> ParseModLine(std::string_view line) noexcept {
+    line = Trimmed(line);
+    // Section names in brackets are skipped by HUD Mod Loader too.
+    if (line.empty() || line.front() == '[')
+        return std::nullopt;
+    const bool enabled = line.front() != ';';
+    if (!enabled)
+        line = Trimmed(line.substr(1));
+    return ModLine{Trimmed(line.substr(0, line.find(','))), enabled};
+}
+
 // Lists the mod lines of hudmodloader.ini again and hands them to the painter.
 void ReadHudMods(PanelState& state) noexcept {
     state.hudMods.clear();
@@ -588,47 +614,36 @@ void ReadHudMods(PanelState& state) noexcept {
         std::vector<std::string> lines;
         if (ReadHudModFile(path, lines)) {
             const std::vector<InstalledSwf>& installed = InstalledSwfNames();
+            // Mods without a SWF go to the end of the list.
+            std::vector<HudModLine> missingMods;
             for (std::size_t i = 0; i < lines.size(); ++i) {
-                std::string_view line = Trimmed(lines[i]);
-                // Section names in brackets are skipped by HUD Mod Loader too.
-                if (line.empty() || line.front() == '[')
+                const std::optional<ModLine> parsed = ParseModLine(lines[i]);
+                if (!parsed)
                     continue;
-                const bool enabled = line.front() != ';';
-                if (!enabled)
-                    line = Trimmed(line.substr(1));
-                // A line is "Name[,loadType[,loose]]"; only the name is shown.
-                const std::string_view name = Trimmed(line.substr(0, line.find(',')));
+                const std::string_view name = parsed->name;
+                const bool enabled = parsed->enabled;
                 if (name.empty() || (!enabled && !IsModName(name)))
                     continue;
                 // A mod whose SWF is not installed is listed and marked; when nothing was found
                 // (no Data folder read), no mod is marked.
                 const InstalledSwf* const file = FindInstalledSwf(installed, name);
                 const bool missing = !installed.empty() && file == nullptr && !LooseSwfExists(name);
-                state.hudMods.push_back(HudModLine{
+                (missing ? missingMods : state.hudMods).push_back(HudModLine{
                     i, std::string(name), file != nullptr ? file->name : std::string(name), enabled, missing});
             }
             // A mod line that is on but has no SWF is commented out: HUD Mod Loader cannot load it.
             bool changed = false;
-            for (HudModLine& mod : state.hudMods) {
-                if (!mod.missing || !mod.enabled)
+            for (HudModLine& mod : missingMods) {
+                if (!mod.enabled)
                     continue;
-                std::string& line = lines[mod.line];
-                const std::size_t first = line.find_first_not_of(" \t");
-                line.insert(first == std::string::npos ? 0 : first, 1, ';');
+                CommentOut(lines[mod.line]);
                 mod.enabled = false;
                 changed = true;
-                DiagnosticLogFormat("xScal perf panel: turned HUD mod '%s' off, its SWF is not in Data", mod.name.c_str());
             }
-            if (changed) {
-                std::string text;
-                for (const std::string& each : lines)
-                    text += each;
-                if (!platform::WriteFileAtomically(path, text))
-                    DiagnosticLog("xScal perf panel: could not write hudmodloader.ini");
-            }
-            // Mods without a SWF go to the end of the list.
-            std::stable_partition(state.hudMods.begin(), state.hudMods.end(),
-                [](const HudModLine& mod) { return !mod.missing; });
+            if (changed && !WriteHudModFile(path, lines))
+                DiagnosticLog("xScal perf panel: could not write hudmodloader.ini");
+            for (HudModLine& mod : missingMods)
+                state.hudMods.push_back(std::move(mod));
         }
         std::vector<PanelPlugin> rows;
         rows.reserve(state.hudMods.size());
@@ -661,16 +676,12 @@ void DeleteSelectedHudMod(PanelState& state) noexcept {
             DiagnosticLog("xScal perf panel: could not read hudmodloader.ini");
         } else {
             lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(mod.line));
-            std::string text;
-            for (const std::string& each : lines)
-                text += each;
-            if (!platform::WriteFileAtomically(path, text)) {
+            if (!WriteHudModFile(path, lines)) {
                 state.hudStatus = "could not write hudmodloader.ini";
                 state.hudStatusFailed = true;
             } else {
                 state.hudStatus = "removed " + mod.shown;
                 state.hudStatusFailed = false;
-                DiagnosticLogFormat("xScal perf panel: removed HUD mod '%s' from hudmodloader.ini", mod.name.c_str());
                 if (mod.enabled)
                     RequestHudRebuild();
             }
@@ -701,20 +712,14 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
             std::string& line = lines[mod.line];
             const std::size_t first = line.find_first_not_of(" \t");
             if (mod.enabled)
-                line.insert(first == std::string::npos ? 0 : first, 1, ';');
+                CommentOut(line);
             else if (first != std::string::npos && line[first] == ';')
                 line.erase(first, 1);
-            std::string text;
-            for (const std::string& each : lines)
-                text += each;
-            if (!platform::WriteFileAtomically(path, text))
+            if (!WriteHudModFile(path, lines))
                 DiagnosticLogFormat("xScal perf panel: could not write hudmodloader.ini (%lu)",
                     ::GetLastError());
-            else {
-                DiagnosticLogFormat("xScal perf panel: turned HUD mod '%s' %s", mod.name.c_str(),
-                    mod.enabled ? "off" : "on");
+            else
                 RequestHudRebuild();
-            }
         }
     } catch (...) {
     }
@@ -753,18 +758,14 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
         }
         bool changed = false;
         bool found = false;
+        const std::string lowerName = Lowercase(name);
         for (std::string& line : lines) {
-            std::string_view text = Trimmed(line);
-            if (text.empty() || text.front() == '[')
-                continue;
-            const bool off = text.front() == ';';
-            if (off)
-                text = Trimmed(text.substr(1));
-            if (Lowercase(Trimmed(text.substr(0, text.find(',')))) != Lowercase(name))
+            const std::optional<ModLine> parsed = ParseModLine(line);
+            if (!parsed || Lowercase(parsed->name) != lowerName)
                 continue;
             found = true;
             // A mod whose SWF is not installed stays off.
-            if (off && !missing) {
+            if (!parsed->enabled && !missing) {
                 line.erase(line.find(';'), 1);
                 changed = true;
             }
@@ -780,10 +781,7 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
             changed = true;
         }
         if (changed) {
-            std::string text;
-            for (const std::string& each : lines)
-                text += each;
-            if (!platform::WriteFileAtomically(path, text)) {
+            if (!WriteHudModFile(path, lines)) {
                 state.hudStatus = "could not write hudmodloader.ini";
                 return false;
             }
@@ -794,7 +792,8 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
             : found                 ? "turned on " + name
                                     : "added " + name;
         state.hudStatusFailed = missing;
-        DiagnosticLogFormat("xScal perf panel: HUD mods: %s", state.hudStatus.c_str());
+        if (missing)
+            DiagnosticLogFormat("xScal perf panel: HUD mods: %s", state.hudStatus.c_str());
         return changed;
     } catch (...) {
         return false;
@@ -1063,9 +1062,6 @@ void ReadArrows(PanelState& state) noexcept {
     const UINT mapped = ::MapVirtualKeyExW(kKeyBelowEscape, MAPVK_VSC_TO_VK, ::GetKeyboardLayout(0));
     if (mapped == 0 || mapped > 0xFF)
         return configured;
-    if (mapped != configured)
-        DiagnosticLogFormat("xScal perf panel: key 0x%02X is the key below Esc in this keyboard layout",
-            static_cast<unsigned>(mapped));
     return static_cast<std::uint8_t>(mapped);
 }
 
@@ -1282,11 +1278,6 @@ void CopyOntoBuffer(
     ID3D11DeviceContext* context) noexcept {
     D3D11_TEXTURE2D_DESC desc{};
     backBuffer->GetDesc(&desc);
-    if (desc.Format != state.loggedFormat) {
-        state.loggedFormat = desc.Format;
-        DiagnosticLogFormat("xScal perf panel: back buffer %ux%u, DXGI format %d",
-            desc.Width, desc.Height, static_cast<int>(desc.Format));
-    }
     if (desc.SampleDesc.Count != 1 || PackedPixelBytes(desc.Format) == 0) {
         return;
     }
@@ -1367,11 +1358,6 @@ void CopyOntoBackBuffer(
     if (owner == nullptr || owner == device) {
         CopyOntoBuffer(state, backBuffer, device, context);
     } else {
-        if (!state.loggedOtherDevice) {
-            state.loggedOtherDevice = true;
-            DiagnosticLogFormat("xScal perf panel: the back buffer belongs to device %p, not %p; "
-                "the panel draws with the back buffer's device", owner, device);
-        }
         ID3D11DeviceContext* ownerContext{};
         owner->GetImmediateContext(&ownerContext);
         if (ownerContext != nullptr) {
@@ -1447,7 +1433,12 @@ void SetPerfPanelGameVersion(const config::RuntimeVersion& version) noexcept {
         static_cast<unsigned int>(version.major), static_cast<unsigned int>(version.minor),
         static_cast<unsigned int>(version.build), static_cast<unsigned int>(version.revision),
         plugins::PlatformName());
-    const int xscalLength = std::snprintf(xscal.data(), xscal.size(), "XSCAL %u.%u.%u",
+    const int xscalLength = std::snprintf(xscal.data(), xscal.size(),
+#if XSCAL_DEV_BUILD
+        "XSCAL %u.%u.%u DEV",
+#else
+        "XSCAL %u.%u.%u",
+#endif
         static_cast<unsigned int>(config::kXScalVersion.major),
         static_cast<unsigned int>(config::kXScalVersion.minor),
         static_cast<unsigned int>(config::kXScalVersion.patch));

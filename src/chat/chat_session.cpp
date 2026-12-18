@@ -336,7 +336,8 @@ std::string ChatSession::Connect(const ConnectOptions& options) noexcept {
         displayName_ = copied.displayName;
         clientVersion_ = copied.clientVersion;
     }
-    PushEvent(ChatEvent{.kind = "auth.connecting"});
+    // PushEvent(ChatEvent{.kind = "auth.connecting"});
+    PushStatusEvent("auth.connecting");
     try {
         operationThread_ = std::thread{&ChatSession::OperationWorker, this};
         connectionWorkerRunning_.store(true, std::memory_order_release);
@@ -660,10 +661,7 @@ void ChatSession::RejectAuth(
         authState_ = AuthState::Rejected;
         connected_ = false;
     }
-    PushEvent(ChatEvent{
-        .kind = "auth.rejected",
-        .code = std::string{code},
-        .message = std::string{message}});
+    PushStatusEvent("auth.rejected", code, message);
 }
 
 bool ChatSession::AcceptAuthentication(
@@ -693,8 +691,7 @@ bool ChatSession::AcceptAuthentication(
             }
             // Publish the authentication event before another thread can
             // observe connected_ and enqueue an operation completion.
-            PushEvent(ChatEvent{
-                .kind = registered ? "auth.registered" : "auth.accepted"});
+            PushStatusEvent(registered ? "auth.registered" : "auth.accepted");
         }
         if (saveCredential && authFile_ != nullptr) {
             AuthCredential credential{
@@ -729,10 +726,8 @@ void ChatSession::RunSubscriber(
                 std::scoped_lock lock{stateMutex_};
                 connected_ = false;
             }
-            PushEvent(ChatEvent{
-                .kind = "chat.error",
-                .code = "invalid_endpoint",
-                .message = "Chat relay endpoint is invalid"});
+            PushStatusEvent(
+                "chat.error", "invalid_endpoint", "Chat relay endpoint is invalid");
             break;
         }
         auto result = subscriberConnection_.Open(endpoint, connectionStop_);
@@ -1010,6 +1005,16 @@ std::string ChatSession::SubmitModeration(
         ModerationAppliedFields(moderation));
 }
 
+void ChatSession::PushStatusEvent(
+    std::string_view kind,
+    std::string_view code,
+    std::string_view message) noexcept {
+    PushEvent(ChatEvent{
+        .kind = std::string{kind},
+        .code = std::string{code},
+        .message = std::string{message}});
+}
+
 void ChatSession::PushEvent(ChatEvent event) noexcept {
     std::scoped_lock lock{eventMutex_};
     event.id = ++nextEventId_;
@@ -1178,7 +1183,7 @@ void ChatSession::StopConnection(std::string_view eventKind) noexcept {
         subscriber_.active = false;
     }
     if (!eventKind.empty()) {
-        PushEvent(ChatEvent{.kind = std::string{eventKind}});
+        PushStatusEvent(eventKind);
     }
 }
 

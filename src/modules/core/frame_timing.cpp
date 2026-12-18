@@ -4,6 +4,9 @@
 #include "hook/vtable_hook.hpp"
 #include "modules/core/memory_counters.hpp"
 #include "modules/core/perf_panel.hpp"
+#if XSCAL_DEV_BUILD
+#include "modules/core/dev_watermark.hpp"
+#endif
 #include "platform/diagnostics.hpp"
 
 #include <Windows.h>
@@ -15,7 +18,6 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
-#include <cwchar>
 
 namespace sf::modules {
 namespace {
@@ -180,6 +182,9 @@ void RecordFrame(LARGE_INTEGER before, LARGE_INTEGER after) noexcept {
     // The panel is copied before the GPU query ends, so its copy counts in
     // this frame's GPU span.
     DrawPerfPanel(self, trackedDevice, context);
+#if XSCAL_DEV_BUILD
+    DrawDevWatermark(self);
+#endif
     if (gpuQueriesReady) {
         AdvanceGpuQueries();
     }
@@ -248,21 +253,6 @@ template <class Function>
     return status;
 }
 
-void LogVtableOwner(void** vtable) noexcept {
-    HMODULE owner{};
-    wchar_t path[MAX_PATH]{};
-    if (!GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(vtable), &owner) ||
-        GetModuleFileNameW(owner, path, MAX_PATH) == 0) {
-        DiagnosticLogFormat("xScal perf panel: swap chain vtable %p is in no module", vtable);
-        return;
-    }
-    const wchar_t* name = std::wcsrchr(path, L'\\');
-    DiagnosticLogFormat(
-        "xScal perf panel: swap chain vtable %p is in %ls", vtable, name ? name + 1 : path);
-}
-
 void AttachVideoMemoryAdapter(ID3D11Device* device) noexcept {
     IDXGIDevice* dxgiDevice{};
     if (FAILED(device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice)))) {
@@ -279,10 +269,6 @@ void AttachVideoMemoryAdapter(ID3D11Device* device) noexcept {
     IDXGIAdapter3* adapter3{};
     const HRESULT queryResult =
         adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3));
-    DXGI_ADAPTER_DESC desc{};
-    if (SUCCEEDED(adapter->GetDesc(&desc))) {
-        DiagnosticLogFormat("xScal perf panel: adapter %ls", desc.Description);
-    }
     adapter->Release();
     if (FAILED(queryResult)) {
         DiagnosticLog("xScal perf panel: the adapter has no IDXGIAdapter3; VRAM is not shown");
@@ -332,14 +318,18 @@ void AttachPerfCounters(
     ID3D11DeviceContext* immediateContext,
     bool fromGraphicsProvider) noexcept {
     const config::PerfPanelConfig& settings = config::GetRuntimeConfig().perfPanel;
+#if XSCAL_DEV_BUILD
+    // The watermark draws from the Present hook, so the dev build hooks it
+    // even with the panel turned off.
+    (void)settings;
+    if (swapChain == nullptr || device == nullptr || attached.exchange(true)) {
+#else
     if (!settings.enabled || swapChain == nullptr || device == nullptr ||
         attached.exchange(true)) {
+#endif
         return;
     }
     fromProvider.store(fromGraphicsProvider, std::memory_order_relaxed);
-    DiagnosticLogFormat(
-        "xScal perf panel: swap chain %p, device %p, created by %s",
-        swapChain, device, fromGraphicsProvider ? "a graphics provider" : "system D3D11");
 
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -370,12 +360,12 @@ void AttachPerfCounters(
     swapChain->AddRef();
     trackedSwapChain = swapChain;
     auto** vtable = *reinterpret_cast<void***>(swapChain);
-    LogVtableOwner(vtable);
     const VtableHookStatus presentStatus = HookSlot(
         presentHook, vtable, kPresentSlot,
         reinterpret_cast<void*>(&PresentHook), originalPresent);
-    DiagnosticLogFormat(
-        "xScal perf panel: Present hook %s", VtableHookStatusName(presentStatus));
+    if (presentStatus != VtableHookStatus::Installed)
+        DiagnosticLogFormat(
+            "xScal perf panel: Present hook %s", VtableHookStatusName(presentStatus));
 
     IDXGISwapChain1* swapChain1{};
     if (SUCCEEDED(swapChain->QueryInterface(
@@ -384,8 +374,9 @@ void AttachPerfCounters(
         const VtableHookStatus present1Status = HookSlot(
             present1Hook, vtable1, kPresent1Slot,
             reinterpret_cast<void*>(&Present1Hook), originalPresent1);
-        DiagnosticLogFormat(
-            "xScal perf panel: Present1 hook %s", VtableHookStatusName(present1Status));
+        if (present1Status != VtableHookStatus::Installed)
+            DiagnosticLogFormat(
+                "xScal perf panel: Present1 hook %s", VtableHookStatusName(present1Status));
         swapChain1->Release();
     }
 }

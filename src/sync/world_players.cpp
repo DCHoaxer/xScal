@@ -30,7 +30,6 @@ constexpr std::size_t kNodeKeyOffset = 0x20;
 constexpr std::size_t kNodeValueOffset = 0x28;
 constexpr std::size_t kRecordNameOffset = 0x00;
 constexpr std::size_t kRecordAccountIdOffset = 0x60;
-constexpr std::size_t kMaximumNameLength = 64;
 constexpr std::size_t kMaximumMapSteps = 1024;
 constexpr std::size_t kMaximumPlayers = 256;
 
@@ -126,17 +125,18 @@ void VisitMapNodes(std::uintptr_t head, Visit&& visit) noexcept {
     }
 }
 
-[[nodiscard]] std::uint64_t ReadNameKey(std::uintptr_t address) noexcept {
+// Fills player.name and player.nameKey from the record's MSVC std::string.
+void ReadPlayerName(std::uintptr_t address, WorldPlayer& player) noexcept {
     struct MsvcString final {
         std::array<char, 16> buffer;
         std::size_t size;
         std::size_t capacity;
     } value{};
-    if (!ReadValue(address, value) || value.size == 0 || value.size > kMaximumNameLength ||
-        value.capacity < value.size) {
-        return 0;
+    if (!ReadValue(address, value) || value.size == 0 ||
+        value.size > kMaximumPlayerNameLength || value.capacity < value.size) {
+        return;
     }
-    std::array<char, kMaximumNameLength> text{};
+    std::array<char, kMaximumPlayerNameLength> text{};
     if (value.capacity <= 15) {
         std::memcpy(text.data(), value.buffer.data(), value.size);
     } else {
@@ -144,10 +144,12 @@ void VisitMapNodes(std::uintptr_t head, Visit&& visit) noexcept {
         std::memcpy(&data, value.buffer.data(), sizeof(data));
         if (data == 0 ||
             !platform::TryCopyBytes(reinterpret_cast<const void*>(data), text.data(), value.size)) {
-            return 0;
+            return;
         }
     }
-    return NameKey(std::string_view(text.data(), value.size));
+    std::memcpy(player.name.data(), text.data(), value.size);
+    player.name[value.size] = '\0';
+    player.nameKey = NameKey(std::string_view(text.data(), value.size));
 }
 
 // Try-lock, so a game writer never stalls the caller.
@@ -309,7 +311,7 @@ bool ReadWorldPlayers(
         if (ReadValue(record + kRecordAccountIdOffset, accountId)) {
             player->accountKey = AccountIdKey(accountId);
         }
-        player->nameKey = ReadNameKey(record + kRecordNameOffset);
+        ReadPlayerName(record + kRecordNameOffset, *player);
     });
     return true;
 }

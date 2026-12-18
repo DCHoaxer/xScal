@@ -100,10 +100,10 @@ void CoreModule::Update(const MovieRootContext& context) noexcept {
         double* textWidth = nullptr) noexcept {
         const xscal::Value format = versionText.get("defaultTextFormat");
         if (!format.isObject() ||
-            !format.set("font", "$MAIN_Font") ||
+            !format.set("font", static_cast<const char*>("$MAIN_Font")) ||
             !format.set("bold", style.bold) ||
             !format.set("size", style.size) ||
-            !format.set("align", "left")) {
+            !format.set("align", static_cast<const char*>("left"))) {
             return false;
         }
 
@@ -139,7 +139,11 @@ void CoreModule::Update(const MovieRootContext& context) noexcept {
     const int titleLength = std::snprintf(
         title.data(),
         title.size(),
+#if XSCAL_DEV_BUILD
+        "xScal %u.%u.%u DEV",
+#else
         "xScal %u.%u.%u",
+#endif
         static_cast<unsigned int>(config::kXScalVersion.major),
         static_cast<unsigned int>(config::kXScalVersion.minor),
         static_cast<unsigned int>(config::kXScalVersion.patch));

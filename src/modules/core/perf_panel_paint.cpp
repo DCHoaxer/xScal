@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -238,6 +239,13 @@ struct Piece final {
 enum class RowKind : std::uint8_t { Metric, Divider, Bar, Tabs, Keys };
 
 struct Row final {
+    Row();
+    Row(const Row&);
+    Row(Row&&) noexcept;
+    Row& operator=(const Row&);
+    Row& operator=(Row&&) noexcept;
+    ~Row();
+
     RowKind kind{RowKind::Metric};
     // Metric
     std::string label;
@@ -263,8 +271,9 @@ struct Row final {
     bool marked{};
     // Tabs: index of the open page in kPageNames.
     std::size_t tab{};
-    // Keys: up to two (key, action) pairs, one per half of the row.
-    std::vector<std::pair<std::string, std::string>> keys;
+    // Keys: up to two (key, action) pairs, one per half of the row; a null key ends the list.
+    // Only string literals belong here.
+    std::array<std::pair<const char*, const char*>, 2> keys{};
     // Bar
     const char* barName{};
     Unit unit{Unit::Bytes};
@@ -278,6 +287,15 @@ struct Row final {
     std::ptrdiff_t setting{-1};
 };
 
+// Not inlined: Paint and AddSample make, move and drop dozens of rows, and an inlined copy of
+// these at each place was most of their size.
+[[gnu::noinline]] Row::Row() = default;
+[[gnu::noinline]] Row::Row(const Row&) = default;
+[[gnu::noinline]] Row::Row(Row&&) noexcept = default;
+[[gnu::noinline]] Row& Row::operator=(const Row&) = default;
+[[gnu::noinline]] Row& Row::operator=(Row&&) noexcept = default;
+[[gnu::noinline]] Row::~Row() = default;
+
 __attribute__((format(printf, 1, 2))) std::string format(const char* fmt, ...) noexcept {
     char buffer[96];
     va_list args;
@@ -287,30 +305,34 @@ __attribute__((format(printf, 1, 2))) std::string format(const char* fmt, ...) n
     return std::string(buffer);
 }
 
-[[nodiscard]] Row metric(std::string label, std::string value, Rgb color, bool bold = false) {
+[[nodiscard, gnu::noinline]] Row metric(std::string_view label, std::string_view value, Rgb color,
+    bool bold = false) {
     Row row;
-    row.label = std::move(label);
-    row.value = std::move(value);
+    row.label = label;
+    row.value = value;
     row.color = color;
     row.bold = bold;
     return row;
 }
 
 // A row with two readings: first in color, then second in secondColor.
-[[nodiscard]] Row pairMetric(std::string label, std::string first, Rgb color, std::string second,
-    Rgb secondColor, bool bold = false) {
-    Row row = metric(std::move(label), std::move(first), color, bold);
-    row.secondValue = std::move(second);
+[[nodiscard]] Row pairMetric(std::string_view label, std::string_view first, Rgb color,
+    std::string_view second, Rgb secondColor, bool bold = false) {
+    Row row = metric(label, first, color, bold);
+    row.secondValue = second;
     row.secondColor = secondColor;
     return row;
 }
 
 // A line of the controls list: the key in bold in the header colour, its action muted after it,
 // in small text; a second pair starts at the middle of the row.
-[[nodiscard]] Row keysRow(std::vector<std::pair<std::string, std::string>> keys) {
+[[nodiscard, gnu::noinline]] Row keysRow(
+    const char* key, const char* action, const char* secondKey = nullptr, const char* secondAction = nullptr) {
     Row row;
     row.kind = RowKind::Keys;
-    row.keys = std::move(keys);
+    row.keys[0] = {key, action};
+    if (secondKey != nullptr)
+        row.keys[1] = {secondKey, secondAction};
     return row;
 }
 
@@ -335,9 +357,15 @@ constexpr const char* kOtherName = "SMALL AND UNNAMED";
     std::uint64_t smallAmount = 0;
     std::uint64_t smallCount = 0;
     bool anyCount = false;
+    const auto before = [](const Piece& a, const Piece& b) {
+        if (a.amount != b.amount)
+            return a.amount > b.amount;
+        return std::strcmp(a.name, b.name) < 0;
+    };
     for (const Piece& piece : all) {
         if (std::strcmp(piece.name, kOtherTag) != 0 && piece.amount >= least) {
-            out.push_back(piece);
+            // After every equal part, which keeps the order a stable sort would give.
+            out.insert(std::upper_bound(out.begin(), out.end(), piece, before), piece);
             continue;
         }
         smallAmount += piece.amount;
@@ -346,11 +374,6 @@ constexpr const char* kOtherName = "SMALL AND UNNAMED";
             smallCount += piece.count;
         }
     }
-    std::stable_sort(out.begin(), out.end(), [](const Piece& a, const Piece& b) {
-        if (a.amount != b.amount)
-            return a.amount > b.amount;
-        return std::strcmp(a.name, b.name) < 0;
-    });
     if (smallAmount > 0)
         out.push_back(Piece{
             kOtherTag, otherName, smallAmount, anyCount, smallCount, theme::kMuted});
@@ -392,7 +415,7 @@ struct Span final {
     } else {
         value = format("%.1f MS", static_cast<double>(piece.amount) / 1e3);
     }
-    Row row = metric(piece.full, std::move(value), piece.color, true);
+    Row row = metric(piece.full, value, piece.color, true);
     row.isSmall = true;
     return row;
 }
@@ -791,11 +814,11 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
         const Face actionFace{m.smallFace, false};
         const int half = (right - left) / 2;
         const int gap = c.textWidth("  ", actionFace);
-        for (std::size_t i = 0; i < row.keys.size() && i < 2; ++i) {
+        for (std::size_t i = 0; i < row.keys.size() && row.keys[i].first != nullptr; ++i) {
             const int x = left + static_cast<int>(i) * half;
             const auto& [key, action] = row.keys[i];
-            c.text(x, static_cast<int>(y), key.c_str(), keyFace, c.palette().header, shade);
-            c.text(x + c.textWidth(key.c_str(), keyFace) + gap, static_cast<int>(y), action.c_str(), actionFace,
+            c.text(x, static_cast<int>(y), key, keyFace, c.palette().header, shade);
+            c.text(x + c.textWidth(key, keyFace) + gap, static_cast<int>(y), action, actionFace,
                 c.palette().muted, shade);
         }
         break;
@@ -903,6 +926,33 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
     c.fillRect(line, top, line + 3 * line, top + m.step, c.palette().header);
 }
 
+// The rows at their tops, with the mark behind the row whose setting is selected. Both pages and
+// the rows under the graphs draw through here.
+[[gnu::noinline]] void drawRows(Canvas& c, const std::vector<Row>& rows, const std::vector<std::uint32_t>& tops,
+    std::optional<std::size_t> selected, std::uint32_t w, std::uint32_t pct) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const Row& row = rows[i];
+        if (row.setting >= 0 && selected && static_cast<std::size_t>(row.setting) == *selected)
+            drawMark(c, tops[i], w, pct);
+        drawRow(c, row, tops[i], w, pct);
+    }
+}
+
+// The line above the footer, then the footer.
+[[gnu::noinline]] void drawFooter(
+    Canvas& c, const Row& footer, std::uint32_t top, std::uint32_t w, std::uint32_t pct, std::uint32_t line) {
+    const Measures m = measuresFor(pct);
+    const std::uint32_t at = top - m.divider + m.dividerAt;
+    c.fillRect(m.pad, at, w - m.pad, at + line, c.palette().divider);
+    drawRow(c, footer, top, w, pct);
+}
+
+// The background and the border of a panel height pixels high.
+[[gnu::noinline]] void drawFrame(Canvas& c, std::uint32_t w, std::uint32_t height, std::uint32_t line) {
+    c.clear(c.palette().background);
+    c.strokeRect(0, 0, w, height, line, c.palette().border);
+}
+
 [[nodiscard]] std::uint32_t ten(std::uint8_t c) noexcept {
     return static_cast<std::uint32_t>(c) * 1023u / 255u;
 }
@@ -941,9 +991,9 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
 // One reading of the overlay strip. widest is the longest text value can
 // take, so the strip keeps its width and the readings do not move.
 struct StripItem final {
-    std::string label;
+    const char* label{""};
     std::string value;
-    std::string widest;
+    const char* widest{""};
     Rgb color{};
 };
 
@@ -970,7 +1020,7 @@ struct PanelPainter::State {
     // The newest reading of each graph, shown in its corner.
     std::array<std::string, kGraphCount> graphValues;
     bool compact{};
-    std::vector<StripItem> strip;
+    std::array<StripItem, 6> strip;
     std::vector<Row> fpsRows;
     std::vector<Row> below;
     Row footer;
@@ -1076,78 +1126,61 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
         s.history[i].push_back(samples[i]);
     }
 
-    s.graphValues = {format("%.0f", shownFps),
-        n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : std::string("N/A"),
-        format("%.1f GB", toGb(n.ramPrivateBytes)),
+    // Texts shown in more than one place: the strip, the graphs and the rows.
+    const std::string cpuText = n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : std::string("N/A");
+    const std::string gpuText = n.gpuSpanMs >= 0.0 ? format("%.1f MS", n.gpuSpanMs) : std::string("N/A");
+    const std::string ramText = format("%.1f GB", toGb(n.ramPrivateBytes));
+    const std::string frameText = format("%.1f MS", n.frameAverageMs);
+    const bool output = n.frameGenerationOn && n.outputFps >= 0.0;
+    // Video memory near its budget shows in the warning colour.
+    const bool vramHigh = n.vramBudgetBytes > 0 &&
+        static_cast<double>(n.vramUsedBytes) > static_cast<double>(n.vramBudgetBytes) * 0.85;
+    const Palette& p = s.canvas.palette();
+
+    s.graphValues = {format("%.0f", shownFps), cpuText, ramText,
         n.vramBudgetBytes > 0
             ? format("%.0f%%", graphRatio(n.vramUsedBytes, n.vramBudgetBytes) * 100.0)
             : std::string("N/A")};
 
-    {
-        const Palette& p = s.canvas.palette();
-        const bool output = n.frameGenerationOn && n.outputFps >= 0.0;
-        const bool vramNearBudget = n.vramBudgetBytes > 0 &&
-            static_cast<double>(n.vramUsedBytes) > static_cast<double>(n.vramBudgetBytes) * 0.85;
-        s.strip = {
-            StripItem{"FPS",
-                output ? format("%.0f / %.0f", n.fps, n.outputFps) : format("%.0f", n.fps),
-                output ? "888 / 888" : "888", p.header},
-            StripItem{"", format("%.1f MS", n.frameAverageMs), "88.8 MS", p.text},
-            StripItem{"CPU", n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : "N/A", "100%",
-                p.text},
-            StripItem{"GPU", n.gpuSpanMs >= 0.0 ? format("%.1f MS", n.gpuSpanMs) : "N/A", "88.8 MS",
-                p.text},
-            StripItem{"VRAM", format("%.1f GB", toGb(n.vramUsedBytes)), "88.8 GB",
-                vramNearBudget ? theme::kCoral : p.text},
-            StripItem{"RAM", format("%.1f GB", toGb(n.ramPrivateBytes)), "88.8 GB", p.text}};
-    }
+    s.strip = {
+        StripItem{"FPS", output ? format("%.0f / %.0f", n.fps, n.outputFps) : format("%.0f", n.fps),
+            output ? "888 / 888" : "888", p.header},
+        StripItem{"", frameText, "88.8 MS", p.text},
+        StripItem{"CPU", cpuText, "100%", p.text},
+        StripItem{"GPU", gpuText, "88.8 MS", p.text},
+        StripItem{"VRAM", format("%.1f GB", toGb(n.vramUsedBytes)), "88.8 GB", vramHigh ? theme::kCoral : p.text},
+        StripItem{"RAM", ramText, "88.8 GB", p.text}};
 
-    std::vector<Row> groupFps;
     // FPS large with the frame time on the right. With Frame Generation on,
     // FPS shows what the game renders and, after it, what reaches the screen.
-    Row fps = metric("FPS", format("%.1f", n.fps), s.canvas.palette().header, true);
+    s.fpsRows.clear();
+    Row fps = metric("FPS", format("%.1f", n.fps), p.header, true);
     fps.hero = true;
-    fps.note = format("%.1f MS", n.frameAverageMs);
-    if (n.frameGenerationOn && n.outputFps >= 0.0) {
+    fps.note = frameText;
+    if (output) {
         fps.secondValue = format("%.1f OUT", n.outputFps);
-        fps.secondColor = s.canvas.palette().text;
+        fps.secondColor = p.text;
     }
-    groupFps.push_back(std::move(fps));
+    s.fpsRows.push_back(std::move(fps));
     if (n.frameGenerationOn)
-        groupFps.push_back(metric("FRAME GEN", "ON", s.canvas.palette().text, true));
+        s.fpsRows.push_back(metric("FRAME GEN", "ON", p.text, true));
 
-    std::vector<Row> groupGpu;
-    groupGpu.push_back(n.gpuSpanMs >= 0.0
-            ? metric("GPU SPAN", format("%.1f MS", n.gpuSpanMs), s.canvas.palette().text)
-            : metric("GPU SPAN", "N/A", s.canvas.palette().muted));
+    // GPU, CPU and memory follow the frame numbers in the same section, each after a divider.
+    s.fpsRows.push_back(dividerRow());
+    s.fpsRows.push_back(metric("GPU SPAN", gpuText, n.gpuSpanMs >= 0.0 ? p.text : p.muted));
 
-    std::vector<Row> groupMemory;
-    groupMemory.push_back(
-        metric("GAME RAM", format("%.1f GB", toGb(n.ramPrivateBytes)), s.canvas.palette().text));
-    // Video memory near its budget shows in the warning colour.
-    const bool vramHigh = n.vramBudgetBytes > 0 &&
-        static_cast<double>(n.vramUsedBytes) > static_cast<double>(n.vramBudgetBytes) * 0.85;
-    groupMemory.push_back(pairMetric("VRAM", format("%.1f/", toGb(n.vramUsedBytes)),
-        vramHigh ? theme::kCoral : s.canvas.palette().text,
-        format("%.1f GB", toGb(n.vramBudgetBytes)), s.canvas.palette().header));
-
-    std::vector<Row> groupCpu;
+    s.fpsRows.push_back(dividerRow());
     // Game and whole-PC CPU load share one row: "GAME%/PC%".
-    const std::string cpuGame = n.cpuPercent >= 0.0 ? format("%.0f%%", n.cpuPercent) : "N/A";
     const std::string cpuPc = n.systemCpuPercent >= 0.0 ? format("%.0f%%", n.systemCpuPercent) : "N/A";
-    const bool cpuKnown = n.cpuPercent >= 0.0 || n.systemCpuPercent >= 0.0;
-    groupCpu.push_back(cpuKnown
-            ? pairMetric("CPU GAME/PC", cpuGame + "/", s.canvas.palette().text, cpuPc,
-                  s.canvas.palette().header)
-            : metric("CPU GAME/PC", cpuGame + "/" + cpuPc, s.canvas.palette().muted));
+    if (n.cpuPercent >= 0.0 || n.systemCpuPercent >= 0.0)
+        s.fpsRows.push_back(pairMetric("CPU GAME/PC", cpuText + "/", p.text, cpuPc, p.header));
+    else
+        s.fpsRows.push_back(metric("CPU GAME/PC", cpuText + "/" + cpuPc, p.muted));
 
-    // GPU, CPU and memory follow the frame numbers in the same section.
-    s.fpsRows = std::move(groupFps);
-    for (std::vector<Row>* group : {&groupGpu, &groupCpu, &groupMemory}) {
-        s.fpsRows.push_back(dividerRow());
-        for (Row& row : *group)
-            s.fpsRows.push_back(std::move(row));
-    }
+    s.fpsRows.push_back(dividerRow());
+    s.fpsRows.push_back(metric("GAME RAM", ramText, p.text));
+    s.fpsRows.push_back(pairMetric("VRAM", format("%.1f/", toGb(n.vramUsedBytes)), vramHigh ? theme::kCoral : p.text,
+        format("%.1f GB", toGb(n.vramBudgetBytes)), p.header));
 
     s.footer = metric(s.gameVersion, s.xscalVersion, s.canvas.palette().muted);
     s.footer.isSmall = true;
@@ -1190,7 +1223,8 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
         bar.mark = n.vramBudgetBytes;
         s.below.push_back(std::move(bar));
     }
-    s.shownBelow = s.below;
+    // The layout Paint starts from: the below rows with no hover details.
+    s.shownBelow = withHover(s.below, nullptr);
     s.made = true;
 }
 
@@ -1218,8 +1252,8 @@ bool PanelPainter::Paint(
         std::uint32_t across = pad;
         std::vector<std::uint32_t> rooms;
         for (const StripItem& item : s.strip) {
-            const int labelWidth = item.label.empty() ? 0 : s.canvas.textWidth(item.label.c_str(), label) + space;
-            const int room = std::max(s.canvas.textWidth(item.widest.c_str(), value),
+            const int labelWidth = item.label[0] == '\0' ? 0 : s.canvas.textWidth(item.label, label) + space;
+            const int room = std::max(s.canvas.textWidth(item.widest, value),
                 s.canvas.textWidth(item.value.c_str(), value));
             rooms.push_back(static_cast<std::uint32_t>(std::max(room, 0)));
             across += static_cast<std::uint32_t>(std::max(labelWidth, 0)) + rooms.back() + gap;
@@ -1237,9 +1271,9 @@ bool PanelPainter::Paint(
         int x = static_cast<int>(pad);
         for (std::size_t i = 0; i < s.strip.size(); ++i) {
             const StripItem& item = s.strip[i];
-            if (!item.label.empty()) {
-                c.text(x, top, item.label.c_str(), label, c.palette().muted, shade);
-                x += c.textWidth(item.label.c_str(), label) + space;
+            if (item.label[0] != '\0') {
+                c.text(x, top, item.label, label, c.palette().muted, shade);
+                x += c.textWidth(item.label, label) + space;
             }
             x += static_cast<int>(rooms[i]);
             c.textRight(x, top, item.value.c_str(), value, item.color, shade);
@@ -1255,6 +1289,17 @@ bool PanelPainter::Paint(
         return false;
 
     const Row* footer = s.gameVersion.empty() ? nullptr : &s.footer;
+    const std::uint32_t line = borderWidth(pct);
+    const std::uint32_t w = box.width;
+    const auto finish = [&](std::uint32_t height) {
+        s.box = PanelRect{0, 0, w, height};
+        if (cursor)
+            s.canvas.drawCursor(static_cast<int>(cursor->x), static_cast<int>(cursor->y), scaled(12, pct));
+        s.pct = pct;
+        s.drawnHeight = height;
+        s.borderLine = line;
+        return true;
+    };
     if (s.page != PanelPage::Performance) {
         Canvas& c = s.canvas;
         const bool plugins = s.page == PanelPage::Plugins;
@@ -1286,15 +1331,15 @@ bool PanelPainter::Paint(
         std::vector<Row> tail{dividerRow()};
         // The controls of the page, two per line: key, then what it does.
         if ((ba2 || hud) && s.listInput) {
-            tail.push_back(keysRow({{"ENTER", "add"}, {"ESC", "cancel"}}));
+            tail.push_back(keysRow("ENTER", "add", "ESC", "cancel"));
         } else {
             const bool onAdd = (ba2 || hud) && s.selectedPlugin && *s.selectedPlugin == list.size();
-            tail.push_back(keysRow({{"UP/DOWN", "select"},
-                {"LEFT/RIGHT", !onAdd ? "on/off" : ba2 ? "add archive" : "add mod"}}));
+            tail.push_back(keysRow("UP/DOWN", "select", "LEFT/RIGHT",
+                !onAdd ? "on/off" : ba2 ? "add archive" : "add mod"));
             if (ba2)
-                tail.push_back(keysRow({{"SHIFT+UP/DOWN", "move"}, {"DEL", "remove"}}));
+                tail.push_back(keysRow("SHIFT+UP/DOWN", "move", "DEL", "remove"));
             else if (hud)
-                tail.push_back(keysRow({{"DEL", "remove"}}));
+                tail.push_back(keysRow("DEL", "remove"));
         }
         // HUD mods are loaded and unloaded in the running HUD (hud_mod_reload.cpp),
         // archives in the game's file indexes (ba2_mod_switch.cpp).
@@ -1377,32 +1422,13 @@ bool PanelPainter::Paint(
         y += m.bottom;
 
         const std::uint32_t height = std::min(y, box.height);
-        const std::uint32_t line = borderWidth(pct);
-        const std::uint32_t w = box.width;
-        c.clear(c.palette().background);
-        c.strokeRect(0, 0, w, height, line, c.palette().border);
-        s.box = PanelRect{0, 0, w, height};
+        drawFrame(c, w, height, line);
         // The tab row is always the first row.
         rows[0].marked = s.tabsSelected;
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            const Row& row = rows[i];
-            if (row.setting >= 0 && s.selectedPlugin &&
-                static_cast<std::size_t>(row.setting) == *s.selectedPlugin)
-                drawMark(c, tops[i], w, pct);
-            drawRow(c, row, tops[i], w, pct);
-        }
-        if (footer != nullptr) {
-            c.fillRect(m.pad, footerTop - m.divider + m.dividerAt, w - m.pad,
-                footerTop - m.divider + m.dividerAt + line, c.palette().divider);
-            drawRow(c, *footer, footerTop, w, pct);
-        }
-        if (cursor)
-            c.drawCursor(static_cast<int>(cursor->x), static_cast<int>(cursor->y), scaled(12, pct));
-
-        s.pct = pct;
-        s.drawnHeight = height;
-        s.borderLine = line;
-        return true;
+        drawRows(c, rows, tops, s.selectedPlugin, w, pct);
+        if (footer != nullptr)
+            drawFooter(c, *footer, footerTop, w, pct, line);
+        return finish(height);
     }
     // The option rows follow the frame numbers in the first section.
     std::vector<Row> frameRows{tabsRow(PanelPage::Performance), dividerRow()};
@@ -1434,12 +1460,7 @@ bool PanelPainter::Paint(
     Canvas& c = s.canvas;
     const Places places = placesFor(Layout{frameRows, s.shownBelow, footer}, pct);
     const std::uint32_t height = std::min(places.height, box.height);
-    const std::uint32_t line = borderWidth(pct);
-    const std::uint32_t w = box.width;
-
-    c.clear(c.palette().background);
-    c.strokeRect(0, 0, w, height, line, c.palette().border);
-    s.box = PanelRect{0, 0, w, height};
+    drawFrame(c, w, height, line);
     // A line in the middle of the space between two groups.
     for (std::size_t i = 1; i < kSectionCount; ++i) {
         const std::uint32_t at = (places.sections[i - 1].bottom + places.sections[i].top) / 2;
@@ -1447,15 +1468,7 @@ bool PanelPainter::Paint(
     }
 
     frameRows[0].marked = s.tabsSelected;
-    for (std::size_t i = 0; i < frameRows.size(); ++i) {
-        const Row& row = frameRows[i];
-        const std::uint32_t top = places.fpsRows[i];
-        if (row.setting >= 0 && s.selectedSetting &&
-            static_cast<std::size_t>(row.setting) == *s.selectedSetting)
-            // c.fillRect(line, top, w - line, top + m.step, c.palette().graphBackground);
-            drawMark(c, top, w, pct);
-        drawRow(c, row, top, w, pct);
-    }
+    drawRows(c, frameRows, places.fpsRows, s.selectedSetting, w, pct);
 
     // The graphs: a name and the newest reading over each, the history as a
     // line with a fill that fades towards the bottom.
@@ -1515,21 +1528,10 @@ bool PanelPainter::Paint(
             hasLast = true;
         }
     }
-    for (std::size_t i = 0; i < s.shownBelow.size(); ++i)
-        drawRow(c, s.shownBelow[i], places.below[i], w, pct);
-    if (footer != nullptr) {
-        c.fillRect(m.pad, places.footer - m.divider + m.dividerAt, w - m.pad,
-            places.footer - m.divider + m.dividerAt + line, c.palette().divider);
-        drawRow(c, *footer, places.footer, w, pct);
-    }
-
-    if (cursor)
-        c.drawCursor(static_cast<int>(cursor->x), static_cast<int>(cursor->y), scaled(12, pct));
-
-    s.pct = pct;
-    s.drawnHeight = height;
-    s.borderLine = line;
-    return true;
+    drawRows(c, s.shownBelow, places.below, std::nullopt, w, pct);
+    if (footer != nullptr)
+        drawFooter(c, *footer, places.footer, w, pct, line);
+    return finish(height);
 }
 
 PanelRect PanelPainter::Box() const noexcept {

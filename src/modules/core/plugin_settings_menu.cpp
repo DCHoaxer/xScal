@@ -88,7 +88,7 @@ private:
 
     static xscal::Value find(xscal::Movie& movie, Hidden which) {
         if (which == Hidden::newsPanel) {
-            return movie.get("root1.Menu_mc").call("getChildByName", "MOTD_mc");
+            return movie.get("root1.Menu_mc").call("getChildByName", static_cast<const char*>("MOTD_mc"));
         }
         return movie.get("root1.Menu_mc");
     }

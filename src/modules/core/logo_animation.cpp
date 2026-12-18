@@ -184,10 +184,10 @@ void drawGear(const xscal::Value& sprite, std::uint32_t color) noexcept {
     double size) noexcept {
     const xscal::Value format = movie.get("root1.Menu_mc.VersionText_tf").get("defaultTextFormat");
     return format.isObject() &&
-        format.set("font", "$MAIN_Font") &&
+        format.set("font", static_cast<const char*>("$MAIN_Font")) &&
         format.set("bold", false) &&
         format.set("size", size) &&
-        format.set("align", "left") &&
+        format.set("align", static_cast<const char*>("left")) &&
         field.set("defaultTextFormat", format) &&
         field.set("text", text) &&
         field.set("embedFonts", false) &&

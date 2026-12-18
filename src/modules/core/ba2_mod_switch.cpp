@@ -1,5 +1,6 @@
 #include "modules/core/ba2_mod_switch.hpp"
 
+#include "modules/core/address_resolve.hpp"
 #include "modules/core/ba2_mod_list.hpp"
 #include "platform/diagnostics.hpp"
 #include "platform/win32_file.hpp"
@@ -45,6 +46,11 @@
 // Archives turned off stay open until the game exits. Assets that are already loaded are not
 // reloaded.
 namespace sf::modules {
+
+bool ResolveAddressValue(const XScalAddressLibraryV1& library, std::uint64_t id, std::uintptr_t& address) noexcept {
+    return library.resolveAddress != nullptr && library.resolveAddress(library.context, id, &address) && address != 0;
+}
+
 namespace {
 
 using ba2::ArchiveFormat;
@@ -146,7 +152,7 @@ bool gameMissing = false;
 template <class T>
 [[nodiscard]] bool Resolve(const XScalAddressLibraryV1& library, std::uint64_t id, T& value) noexcept {
     std::uintptr_t address{};
-    if (library.resolveAddress == nullptr || !library.resolveAddress(library.context, id, &address) || address == 0)
+    if (!ResolveAddressValue(library, id, address))
         return false;
     value = reinterpret_cast<T>(address);
     return true;
@@ -494,9 +500,9 @@ void LoadModList(ModList& list) {
     if (turnedOff.empty() && !moved)
         return false;
     modList.error = SaveModList(modList);
-    if (!turnedOff.empty())
-        DiagnosticLogFormat("xScal BA2 mods: turned off %s, not in Data%s%s", turnedOff.c_str(),
-            modList.error.empty() ? "" : "; ", modList.error.c_str());
+    if (!turnedOff.empty() && !modList.error.empty())
+        DiagnosticLogFormat("xScal BA2 mods: turned off %s, not in Data; %s", turnedOff.c_str(),
+            modList.error.c_str());
     return !turnedOff.empty();
 }
 
@@ -751,14 +757,15 @@ struct SlotArchive final {
 // that cannot be named or read; nothing may be written then, because entries of that archive
 // could be lost.
 [[nodiscard]] bool PlanIndex(ArchiveFormat format, const std::array<FileKey, kSlotCount>& slots,
-    const std::vector<ModEntry>& entries, const std::map<FileKey, std::string>& names,
+    const std::vector<ModEntry>& entries, const std::vector<std::pair<FileKey, std::string>>& names,
     std::vector<IndexWrite>& writes, std::vector<std::string>& problems) {
     std::vector<SlotArchive> archives;
     std::uint32_t listStart = kSlotCount;
     for (std::uint32_t slot = 0; slot < kSlotCount; ++slot) {
         if (IsFree(slots[slot]))
             continue;
-        const auto name = names.find(slots[slot]);
+        const auto name = std::find_if(names.begin(), names.end(),
+            [&](const std::pair<FileKey, std::string>& each) { return each.first == slots[slot]; });
         if (name == names.end()) {
             problems.push_back("Could not name the game's archive in slot " + std::to_string(slot));
             DiagnosticLogFormat("xScal BA2 mods: archive slot %u of the %s index holds an archive with key "
@@ -886,10 +893,11 @@ struct SlotArchive final {
     return true;
 }
 
-[[nodiscard]] std::map<FileKey, std::string> NameSlots(const std::vector<ModEntry>& entries,
+[[nodiscard]] std::vector<std::pair<FileKey, std::string>> NameSlots(const std::vector<ModEntry>& entries,
     const std::vector<std::string>& otherLists) {
-    std::map<FileKey, std::string> names;
-    const auto add = [&](const std::string& name) { names.emplace(ba2::ComputePathKey(name), name); };
+    std::vector<std::pair<FileKey, std::string>> names;
+    // The first entry for a key wins, as with the map this replaced.
+    const auto add = [&](const std::string& name) { names.emplace_back(ba2::ComputePathKey(name), name); };
     for (const ModEntry& entry : entries)
         add(entry.name);
     for (const std::string& name : otherLists)
@@ -921,7 +929,7 @@ void RunWorker() {
         lock.unlock();
         std::vector<IndexWrite> writes;
         std::vector<std::string> problems;
-        const std::map<FileKey, std::string> names = NameSlots(entries, otherLists);
+        const std::vector<std::pair<FileKey, std::string>> names = NameSlots(entries, otherLists);
         const bool planned = PlanIndex(ArchiveFormat::General, slots.general, entries, names, writes, problems) &&
             PlanIndex(ArchiveFormat::Textures, slots.textures, entries, names, writes, problems);
         lock.lock();
@@ -930,7 +938,6 @@ void RunWorker() {
             work.writes = std::move(writes);
             work.nextWrite = 0;
             work.stage = Stage::Applying;
-            DiagnosticLogFormat("xScal BA2 mods: %zu index entries to check", work.writes.size());
         } else {
             work.writes.clear();
             work.stage = Stage::Idle;
@@ -1192,9 +1199,7 @@ void ApplyWrites(Work& state) noexcept {
             }
             game.registerArchive(name.c_str(), nullptr, nullptr, nullptr);
             CopySlotNames(slots);
-            if (HasSlot(slots.general, key) || HasSlot(slots.textures, key))
-                DiagnosticLogFormat("xScal BA2 mods: registered %s", name.c_str());
-            else
+            if (!HasSlot(slots.general, key) && !HasSlot(slots.textures, key))
                 state.problems.push_back("The game did not load " + name);
         }
     } catch (...) {
@@ -1277,8 +1282,6 @@ bool ToggleBa2Mod(std::size_t index) noexcept {
             return false;
         }
         modList.changed = true;
-        DiagnosticLogFormat("xScal BA2 mods: turned %s %s", modList.entries[entry].name.c_str(),
-            modList.entries[entry].enabled ? "on" : "off");
     } catch (...) {
         return false;
     }
@@ -1308,8 +1311,6 @@ bool MoveBa2Mod(std::size_t index, int step) noexcept {
             return false;
         }
         modList.changed = true;
-        DiagnosticLogFormat("xScal BA2 mods: moved %s %s", modList.entries[to].name.c_str(),
-            step < 0 ? "up" : "down");
     } catch (...) {
         return false;
     }
@@ -1341,7 +1342,6 @@ bool DeleteBa2Mod(std::size_t index) noexcept {
             return false;
         }
         modList.changed = true;
-        DiagnosticLogFormat("xScal BA2 mods: removed %s from the list", removed.name.c_str());
     } catch (...) {
         return false;
     }
@@ -1424,10 +1424,10 @@ bool AddBa2Mod(std::string_view text, std::size_t& row) noexcept {
             if (!modList.entries[i].gameArchive)
                 ++row;
         }
-        if (!present)
+        if (!present) {
             modList.error = name + " is not in Data; listed as off";
-        DiagnosticLogFormat("xScal BA2 mods: %s %s%s", added ? "added" : present ? "turned on" : "kept",
-            name.c_str(), present ? "" : " (not in Data, off)");
+            DiagnosticLogFormat("xScal BA2 mods: %s", modList.error.c_str());
+        }
     } catch (...) {
         return false;
     }
@@ -1447,10 +1447,8 @@ void ApplyBa2ModChanges() noexcept {
             if (!ResolveGame())
                 return;
             SlotNames slots;
-            if (ReadSlotNames(slots) && slots != *work.appliedSlots) {
-                DiagnosticLog("xScal BA2 mods: the game's archives changed; applying the panel's order again");
+            if (ReadSlotNames(slots) && slots != *work.appliedSlots)
                 work.requested = true;
-            }
             return;
         }
         if (!ResolveGame()) {
@@ -1507,7 +1505,6 @@ void ApplyBa2ModChanges() noexcept {
             work.appliedSlots = slots;
             work.lastSlotCheck = ::GetTickCount64();
             work.stage = Stage::Idle;
-            DiagnosticLog("xScal BA2 mods: the load order is applied to the running game");
             return;
         }
         case Stage::Checking:

@@ -22,7 +22,7 @@ Texture2D<float4> panel : register(t0);
 cbuffer Look : register(b0) {
     float2 origin;
     float borderOpacity;
-    float unused;
+    float alphaScale;
 };
 float4 vertexMain(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((id << 1) & 2, id & 2);
@@ -30,6 +30,8 @@ float4 vertexMain(uint id : SV_VertexID) : SV_Position {
 }
 float4 pixelMain(float4 position : SV_Position) : SV_Target {
     float4 color = panel.Load(int3(int2(position.xy - origin), 0));
+    if (alphaScale > 0)
+        return float4(color.rgb, color.a * alphaScale);
     return float4(color.rgb, color.a < 0.5 ? borderOpacity : 1.0);
 }
 )";
@@ -38,7 +40,7 @@ struct Look final {
     float originX;
     float originY;
     float borderOpacity;
-    float unused;
+    float alphaScale;
 };
 
 template <class T>
@@ -154,6 +156,39 @@ bool PanelBlend::Draw(
     std::uint32_t bottom,
     std::uint32_t pictureX,
     std::uint32_t pictureY) noexcept {
+    return draw(device, context, backBuffer, format, picture, format,
+        left, top, right, bottom, pictureX, pictureY, 0.0f);
+}
+
+bool PanelBlend::DrawWithAlpha(
+    ID3D11Device* device,
+    ID3D11DeviceContext* context,
+    ID3D11Texture2D* backBuffer,
+    DXGI_FORMAT backBufferFormat,
+    ID3D11Texture2D* picture,
+    std::uint32_t left,
+    std::uint32_t top,
+    std::uint32_t right,
+    std::uint32_t bottom,
+    float opacity) noexcept {
+    return draw(device, context, backBuffer, backBufferFormat, picture, DXGI_FORMAT_R8G8B8A8_UNORM,
+        left, top, right, bottom, 0, 0, opacity);
+}
+
+bool PanelBlend::draw(
+    ID3D11Device* device,
+    ID3D11DeviceContext* context,
+    ID3D11Texture2D* backBuffer,
+    DXGI_FORMAT backBufferFormat,
+    ID3D11Texture2D* picture,
+    DXGI_FORMAT pictureFormat,
+    std::uint32_t left,
+    std::uint32_t top,
+    std::uint32_t right,
+    std::uint32_t bottom,
+    std::uint32_t pictureX,
+    std::uint32_t pictureY,
+    float alphaScale) noexcept {
     if (unavailable_ || right <= left || bottom <= top)
         return false;
     if (device_ != device && !make(device)) {
@@ -165,10 +200,10 @@ bool PanelBlend::Draw(
     ID3D11RenderTargetView* targetView{};
     ID3D11ShaderResourceView* pictureView{};
     D3D11_RENDER_TARGET_VIEW_DESC targetDesc{};
-    targetDesc.Format = format;
+    targetDesc.Format = backBufferFormat;
     targetDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     D3D11_SHADER_RESOURCE_VIEW_DESC pictureDesc{};
-    pictureDesc.Format = format;
+    pictureDesc.Format = pictureFormat;
     pictureDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     pictureDesc.Texture2D.MipLevels = 1;
     const bool viewsMade = SUCCEEDED(device->CreateRenderTargetView(backBuffer, &targetDesc, &targetView)) &&
@@ -177,14 +212,14 @@ bool PanelBlend::Draw(
         releaseIfSet(targetView);
         releaseIfSet(pictureView);
         DiagnosticLogFormat("xScal perf panel: could not make views for DXGI format %d; the panel is drawn opaque",
-            static_cast<int>(format));
+            static_cast<int>(backBufferFormat));
         unavailable_ = true;
         return false;
     }
 
     // The texel at pictureX, pictureY lands on the pixel at left, top.
     const Look look{static_cast<float>(left) - static_cast<float>(pictureX),
-        static_cast<float>(top) - static_cast<float>(pictureY), kBorderOpacity, 0.0f};
+        static_cast<float>(top) - static_cast<float>(pictureY), kBorderOpacity, alphaScale};
     deferred_->UpdateSubresource(look_, 0, nullptr, &look, 0, 0);
 
     const D3D11_VIEWPORT viewport{static_cast<float>(left), static_cast<float>(top),

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 namespace sf {
 namespace {
@@ -54,180 +55,6 @@ constexpr TargetDefinition kGamePassTarget{
     return true;
 }
 
-// For constants that cannot be 0. Databases for builds without a verified
-// layout carry them as 0, the same as RequiredConstant fields below.
-[[nodiscard]] bool ReadNonzeroConstant(
-    const XScalAddressLibraryV1& addresses,
-    std::uint64_t id,
-    std::size_t& value) noexcept {
-    return ReadConstant(addresses, id, value) && value != 0;
-}
-
-// Each optional feature reader leaves its profile zeroed unless every ID it
-// needs is present. A zeroed profile makes that feature's Install() fail.
-void ReadStatsEffectsProfile(
-    const XScalAddressLibraryV1& addresses,
-    config::NativeActiveEffectProfile& effects) noexcept {
-    effects = {};
-    config::NativeActiveEffectProfile result{};
-    const bool complete =
-        ReadRva(addresses, XSCAL_ADDRESS_LOCAL_PLAYER_GLOBAL, result.localPlayerGlobal) &&
-        ReadRva(addresses, XSCAL_ADDRESS_LOCAL_PLAYER_PRIMARY_VTABLE, result.localPlayerPrimaryVtable) &&
-        ReadRva(addresses, XSCAL_ADDRESS_LOCAL_PLAYER_MAGIC_TARGET_VTABLE, result.localPlayerMagicTargetVtable) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECTS_VTABLE_OFFSET, result.getActiveEffectsVtableOffset) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ACTIVE_EFFECTS_RELEASE_LOCK, result.releaseActiveEffectsReadLock) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ACTIVE_EFFECT_IS_ELIGIBLE, result.isEligible) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ACTIVE_EFFECT_IS_DISPLAYABLE, result.isDisplayable) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ACTIVE_EFFECT_MAGNITUDE_INFO, result.getMagnitudeDisplayInfo) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ACTIVE_EFFECT_FORMAT_TEXT, result.formatEffectText) &&
-        ReadRva(addresses, XSCAL_ADDRESS_GAME_DEALLOCATE, result.deallocate) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_LOCAL_PLAYER_MAGIC_TARGET_OFFSET, result.localPlayerMagicTargetOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_LOCAL_PLAYER_SIZE, result.localPlayerSize) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECTS_LOCK_OFFSET, result.activeEffectsLockOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECT_ARRAY_ELEMENT_SIZE, result.effectArrayElementSize) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECT_SPELL_OFFSET, result.effectSpellOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECT_TARGET_OFFSET, result.effectTargetOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECT_ELAPSED_TIME_OFFSET, result.effectElapsedTimeOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ACTIVE_EFFECT_DURATION_OFFSET, result.effectDurationOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_SPELL_FULL_NAME_OFFSET, result.spellFullNameOffset) &&
-        // The Pip-Boy SPECIAL and perks profiles read this ID as a
-        // RequiredConstant; slot 0 would call a different virtual function.
-        ReadNonzeroConstant(addresses, XSCAL_CONSTANT_GET_FULL_NAME_VTABLE_OFFSET, result.getFullNameVtableOffset);
-    if (complete) {
-        effects = result;
-    }
-}
-
-void ReadEnemyMeterProfile(
-    const XScalAddressLibraryV1& addresses,
-    config::NativeEnemyMeterProfile& enemy) noexcept {
-    enemy = {};
-    config::NativeEnemyMeterProfile result{};
-    const bool complete =
-        ReadRva(addresses, XSCAL_ADDRESS_TARGET_EVENT_SOURCE_GLOBAL, result.targetEventSourceGlobal) &&
-        ReadRva(addresses, XSCAL_ADDRESS_TARGET_MODEL_VTABLE, result.targetModelVtable) &&
-        ReadRva(addresses, XSCAL_ADDRESS_RESOLVE_OBJECT_HANDLE, result.resolveObjectHandle) &&
-        ReadRva(addresses, XSCAL_ADDRESS_VATS_COLLECT_RESISTANCES, result.vatsCollectResistances) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_TARGET_EVENT_SOURCE_SINKS_OFFSET, result.targetEventSourceSinksOffset) &&
-        // Offset 0 of the target model holds the vtable that the enemy meter
-        // compares against targetModelVtable, so the handle cannot be there.
-        ReadNonzeroConstant(addresses, XSCAL_CONSTANT_TARGET_MODEL_HANDLE_OFFSET, result.targetModelHandleOffset);
-    if (complete) {
-        enemy = result;
-    }
-}
-
-void ReadTimeDataProfile(
-    const XScalAddressLibraryV1& addresses,
-    config::NativeTimeDataProfile& time) noexcept {
-    time = {};
-    config::NativeTimeDataProfile result{};
-    const bool complete =
-        ReadRva(addresses, XSCAL_ADDRESS_CALENDAR_SINGLETON_GLOBAL, result.calendarSingletonGlobal) &&
-        ReadRva(addresses, XSCAL_ADDRESS_TES_GLOBAL_VTABLE, result.tesGlobalVtable) &&
-        // The Pip-Boy status profile reads the hour offset as a RequiredConstant.
-        // Offset 0 of a TESGlobal holds the vtable compared against
-        // tesGlobalVtable, so the value cannot be there.
-        ReadNonzeroConstant(addresses, XSCAL_CONSTANT_CALENDAR_GAME_HOUR_OFFSET, result.calendarGameHourOffset) &&
-        ReadNonzeroConstant(addresses, XSCAL_CONSTANT_TES_GLOBAL_VALUE_OFFSET, result.tesGlobalValueOffset);
-    if (complete) {
-        time = result;
-    }
-}
-
-void ReadArchiveStreamProfile(
-    const XScalAddressLibraryV1& addresses,
-    config::ArchiveStreamProfile& archiveStream) noexcept {
-    archiveStream = {};
-    config::ArchiveStreamProfile result{};
-    const bool complete =
-        ReadRva(addresses, XSCAL_ADDRESS_ARCHIVE_READER_STREAM_VTABLE, result.readerStreamVtable) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ARCHIVE_READER_STREAM_READ, result.read) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ARCHIVE_READER_STREAM_SEEK, result.seek) &&
-        ReadRva(addresses, XSCAL_ADDRESS_ARCHIVE_READER_STREAM_CLOSE, result.close) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_READ_SLOT, result.readSlot) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_SEEK_SLOT, result.seekSlot) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_CLOSE_SLOT, result.closeSlot) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_BACKING_OFFSET, result.backingOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_STATE_OFFSET, result.stateOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_ENTRY_OFFSET_OFFSET, result.entryOffsetOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_PACKED_SIZE_OFFSET, result.packedSizeOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_UNPACKED_SIZE_OFFSET, result.unpackedSizeOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_FLAGS_OFFSET, result.flagsOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_ZLIB_FLAG, result.zlibFlag) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_UNSUPPORTED_FLAGS, result.unsupportedFlags) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_BACKING_ERROR_OFFSET, result.backingErrorOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_BACKING_READ_SLOT, result.backingReadSlot) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_DECODED_WAITING_OFFSET, result.decodedWaitingOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_PACKED_UNFED_OFFSET, result.packedUnfedOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_PACKED_UNREQUESTED_OFFSET, result.packedUnrequestedOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_ISSUE_INDEX_OFFSET, result.issueIndexOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_WAIT_INDEX_OFFSET, result.waitIndexOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STATE_DELIVERED_OFFSET, result.deliveredOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_ARCHIVE_STREAM_UNSUPPORTED_RESULT, result.unsupportedResult);
-    // A database for a build whose layout was not verified carries the
-    // constants with value 0.
-    if (complete &&
-        result.readerStreamVtable != 0 &&
-        result.read != 0 &&
-        result.seek != 0 &&
-        result.close != 0 &&
-        result.readSlot != 0 &&
-        result.seekSlot != 0 &&
-        result.closeSlot != 0 &&
-        result.backingOffset != 0 &&
-        result.stateOffset != 0 &&
-        result.entryOffsetOffset != 0 &&
-        result.packedSizeOffset != 0 &&
-        result.unpackedSizeOffset != 0 &&
-        result.flagsOffset != 0 &&
-        result.zlibFlag != 0 &&
-        result.unsupportedFlags != 0 &&
-        result.backingErrorOffset != 0 &&
-        result.backingReadSlot != 0 &&
-        result.decodedWaitingOffset != 0 &&
-        result.packedUnfedOffset != 0 &&
-        result.packedUnrequestedOffset != 0 &&
-        result.issueIndexOffset != 0 &&
-        result.waitIndexOffset != 0 &&
-        result.deliveredOffset != 0 &&
-        result.unsupportedResult != 0) {
-        archiveStream = result;
-    }
-}
-
-void ReadPlayerMapPositionProfile(
-    const XScalAddressLibraryV1& addresses,
-    config::NativePlayerMapPositionProfile& position) noexcept {
-    position = {};
-    config::NativePlayerMapPositionProfile result{};
-    const bool complete =
-        ReadRva(addresses, XSCAL_ADDRESS_LOCAL_PLAYER_GLOBAL, result.localPlayerGlobal) &&
-        ReadRva(addresses, XSCAL_ADDRESS_LOCAL_PLAYER_PRIMARY_VTABLE, result.localPlayerPrimaryVtable) &&
-        ReadRva(addresses, XSCAL_ADDRESS_MAP_WORLD_BOUNDS_GLOBAL, result.mapWorldBoundsGlobal) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_REFERENCE_POSITION_OFFSET, result.referencePositionOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_REFERENCE_PARENT_CELL_OFFSET, result.referenceParentCellOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_CELL_FLAGS_OFFSET, result.cellFlagsOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_CELL_WORLD_SPACE_OFFSET, result.cellWorldSpaceOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_WORLD_SPACE_MAP_SCALE_OFFSET, result.worldSpaceMapScaleOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_WORLD_SPACE_MAP_OFFSET_OFFSET, result.worldSpaceMapOffsetOffset) &&
-        ReadConstant(addresses, XSCAL_CONSTANT_WORLD_SPACE_MAP_BOUNDS_OFFSET, result.worldSpaceMapBoundsOffset);
-    // A database for a build whose layout was not verified carries these IDs
-    // with value 0, so a zero constant means unavailable.
-    if (complete &&
-        result.referencePositionOffset != 0 &&
-        result.referenceParentCellOffset != 0 &&
-        result.cellFlagsOffset != 0 &&
-        result.cellWorldSpaceOffset != 0 &&
-        result.worldSpaceMapScaleOffset != 0 &&
-        result.worldSpaceMapOffsetOffset != 0 &&
-        result.worldSpaceMapBoundsOffset != 0) {
-        if (!ReadRva(addresses, XSCAL_ADDRESS_LOOK_EDITOR_SCENE_GRAPH, result.sceneGraphGlobal))
-            result.sceneGraphGlobal = 0;
-        position = result;
-    }
-}
-
 // One Address Library value of a profile struct: its ID, the byte offset of
 // the member, and how it is read. Databases for builds without a verified
 // layout carry RequiredConstant values as 0, which disables the profile.
@@ -235,6 +62,7 @@ enum class FieldKind : std::uint8_t {
     Rva,
     Constant,
     RequiredConstant,
+    RequiredRva,
 };
 
 struct ProfileField final {
@@ -262,9 +90,10 @@ static_assert(sizeof(std::uintptr_t) == sizeof(std::size_t));
     for (std::size_t index = 0; index < count; ++index) {
         const auto& field = fields[index];
         std::size_t value{};
-        if (field.kind == FieldKind::Rva) {
+        if (field.kind == FieldKind::Rva || field.kind == FieldKind::RequiredRva) {
             std::uintptr_t rva{};
-            if (!ReadRva(addresses, field.id, rva)) {
+            if (!ReadRva(addresses, field.id, rva) ||
+                (field.kind == FieldKind::RequiredRva && rva == 0)) {
                 return false;
             }
             value = rva;
@@ -277,20 +106,352 @@ static_assert(sizeof(std::uintptr_t) == sizeof(std::size_t));
     return true;
 }
 
-// Stores the profile only when every field resolves.
+// Zeroes the profile and fills it; it stays zeroed unless every field
+// resolves. Not a template, so the nine instantiations below share one body.
+void ReadProfileBytes(
+    const XScalAddressLibraryV1& addresses,
+    const ProfileField* fields,
+    std::size_t count,
+    std::byte* profile,
+    std::size_t size) noexcept {
+    std::memset(profile, 0, size);
+    if (!ReadFields(addresses, fields, count, profile)) {
+        std::memset(profile, 0, size);
+    }
+}
+
 template <typename Profile, std::size_t Count>
 void ReadProfileFields(
     const XScalAddressLibraryV1& addresses,
     const std::array<ProfileField, Count>& fields,
     Profile& profile) noexcept {
-    profile = {};
-    Profile result{};
-    if (ReadFields(
-            addresses,
-            fields.data(),
-            Count,
-            reinterpret_cast<std::byte*>(&result))) {
-        profile = result;
+    static_assert(std::is_trivially_copyable_v<Profile>);
+    ReadProfileBytes(
+        addresses,
+        fields.data(),
+        Count,
+        reinterpret_cast<std::byte*>(&profile),
+        sizeof(Profile));
+}
+
+// Each optional feature reader leaves its profile zeroed unless every ID it
+// needs is present. A zeroed profile makes that feature's Install() fail.
+// The Pip-Boy SPECIAL and perks profiles read the full-name vtable offset as a
+// RequiredConstant; slot 0 would call a different virtual function.
+constexpr std::array kStatsEffectsFields{
+    Field(
+        XSCAL_ADDRESS_LOCAL_PLAYER_GLOBAL,
+        offsetof(config::NativeActiveEffectProfile, localPlayerGlobal),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_LOCAL_PLAYER_PRIMARY_VTABLE,
+        offsetof(config::NativeActiveEffectProfile, localPlayerPrimaryVtable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_LOCAL_PLAYER_MAGIC_TARGET_VTABLE,
+        offsetof(config::NativeActiveEffectProfile, localPlayerMagicTargetVtable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECTS_VTABLE_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, getActiveEffectsVtableOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_ADDRESS_ACTIVE_EFFECTS_RELEASE_LOCK,
+        offsetof(config::NativeActiveEffectProfile, releaseActiveEffectsReadLock),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_ACTIVE_EFFECT_IS_ELIGIBLE,
+        offsetof(config::NativeActiveEffectProfile, isEligible),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_ACTIVE_EFFECT_IS_DISPLAYABLE,
+        offsetof(config::NativeActiveEffectProfile, isDisplayable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_ACTIVE_EFFECT_MAGNITUDE_INFO,
+        offsetof(config::NativeActiveEffectProfile, getMagnitudeDisplayInfo),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_ACTIVE_EFFECT_FORMAT_TEXT,
+        offsetof(config::NativeActiveEffectProfile, formatEffectText),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_GAME_DEALLOCATE,
+        offsetof(config::NativeActiveEffectProfile, deallocate),
+        FieldKind::Rva),
+    Field(
+        XSCAL_CONSTANT_LOCAL_PLAYER_MAGIC_TARGET_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, localPlayerMagicTargetOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_LOCAL_PLAYER_SIZE,
+        offsetof(config::NativeActiveEffectProfile, localPlayerSize),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECTS_LOCK_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, activeEffectsLockOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECT_ARRAY_ELEMENT_SIZE,
+        offsetof(config::NativeActiveEffectProfile, effectArrayElementSize),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECT_SPELL_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, effectSpellOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECT_TARGET_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, effectTargetOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECT_ELAPSED_TIME_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, effectElapsedTimeOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_ACTIVE_EFFECT_DURATION_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, effectDurationOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_SPELL_FULL_NAME_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, spellFullNameOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_GET_FULL_NAME_VTABLE_OFFSET,
+        offsetof(config::NativeActiveEffectProfile, getFullNameVtableOffset),
+        FieldKind::RequiredConstant),
+};
+
+void ReadStatsEffectsProfile(
+    const XScalAddressLibraryV1& addresses,
+    config::NativeActiveEffectProfile& effects) noexcept {
+    ReadProfileFields(addresses, kStatsEffectsFields, effects);
+}
+
+// Offset 0 of the target model holds the vtable that the enemy meter compares
+// against targetModelVtable, so the handle offset cannot be 0.
+constexpr std::array kEnemyMeterFields{
+    Field(
+        XSCAL_ADDRESS_TARGET_EVENT_SOURCE_GLOBAL,
+        offsetof(config::NativeEnemyMeterProfile, targetEventSourceGlobal),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_TARGET_MODEL_VTABLE,
+        offsetof(config::NativeEnemyMeterProfile, targetModelVtable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_RESOLVE_OBJECT_HANDLE,
+        offsetof(config::NativeEnemyMeterProfile, resolveObjectHandle),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_VATS_COLLECT_RESISTANCES,
+        offsetof(config::NativeEnemyMeterProfile, vatsCollectResistances),
+        FieldKind::Rva),
+    Field(
+        XSCAL_CONSTANT_TARGET_EVENT_SOURCE_SINKS_OFFSET,
+        offsetof(config::NativeEnemyMeterProfile, targetEventSourceSinksOffset),
+        FieldKind::Constant),
+    Field(
+        XSCAL_CONSTANT_TARGET_MODEL_HANDLE_OFFSET,
+        offsetof(config::NativeEnemyMeterProfile, targetModelHandleOffset),
+        FieldKind::RequiredConstant),
+};
+
+void ReadEnemyMeterProfile(
+    const XScalAddressLibraryV1& addresses,
+    config::NativeEnemyMeterProfile& enemy) noexcept {
+    ReadProfileFields(addresses, kEnemyMeterFields, enemy);
+}
+
+// Offset 0 of a TESGlobal holds the vtable compared against tesGlobalVtable,
+// and the Pip-Boy status profile reads the hour offset as a RequiredConstant,
+// so neither offset can be 0.
+constexpr std::array kTimeDataFields{
+    Field(
+        XSCAL_ADDRESS_CALENDAR_SINGLETON_GLOBAL,
+        offsetof(config::NativeTimeDataProfile, calendarSingletonGlobal),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_TES_GLOBAL_VTABLE,
+        offsetof(config::NativeTimeDataProfile, tesGlobalVtable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_CONSTANT_CALENDAR_GAME_HOUR_OFFSET,
+        offsetof(config::NativeTimeDataProfile, calendarGameHourOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_TES_GLOBAL_VALUE_OFFSET,
+        offsetof(config::NativeTimeDataProfile, tesGlobalValueOffset),
+        FieldKind::RequiredConstant),
+};
+
+void ReadTimeDataProfile(
+    const XScalAddressLibraryV1& addresses,
+    config::NativeTimeDataProfile& time) noexcept {
+    ReadProfileFields(addresses, kTimeDataFields, time);
+}
+
+// A database for a build whose layout was not verified carries every value
+// of this profile as 0.
+constexpr std::array kArchiveStreamFields{
+    Field(
+        XSCAL_ADDRESS_ARCHIVE_READER_STREAM_VTABLE,
+        offsetof(config::ArchiveStreamProfile, readerStreamVtable),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_ARCHIVE_READER_STREAM_READ,
+        offsetof(config::ArchiveStreamProfile, read),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_ARCHIVE_READER_STREAM_SEEK,
+        offsetof(config::ArchiveStreamProfile, seek),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_ARCHIVE_READER_STREAM_CLOSE,
+        offsetof(config::ArchiveStreamProfile, close),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_READ_SLOT,
+        offsetof(config::ArchiveStreamProfile, readSlot),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_SEEK_SLOT,
+        offsetof(config::ArchiveStreamProfile, seekSlot),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_CLOSE_SLOT,
+        offsetof(config::ArchiveStreamProfile, closeSlot),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_BACKING_OFFSET,
+        offsetof(config::ArchiveStreamProfile, backingOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_STATE_OFFSET,
+        offsetof(config::ArchiveStreamProfile, stateOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_ENTRY_OFFSET_OFFSET,
+        offsetof(config::ArchiveStreamProfile, entryOffsetOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_PACKED_SIZE_OFFSET,
+        offsetof(config::ArchiveStreamProfile, packedSizeOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_UNPACKED_SIZE_OFFSET,
+        offsetof(config::ArchiveStreamProfile, unpackedSizeOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_FLAGS_OFFSET,
+        offsetof(config::ArchiveStreamProfile, flagsOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_ZLIB_FLAG,
+        offsetof(config::ArchiveStreamProfile, zlibFlag),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_UNSUPPORTED_FLAGS,
+        offsetof(config::ArchiveStreamProfile, unsupportedFlags),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_BACKING_ERROR_OFFSET,
+        offsetof(config::ArchiveStreamProfile, backingErrorOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_BACKING_READ_SLOT,
+        offsetof(config::ArchiveStreamProfile, backingReadSlot),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_DECODED_WAITING_OFFSET,
+        offsetof(config::ArchiveStreamProfile, decodedWaitingOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_PACKED_UNFED_OFFSET,
+        offsetof(config::ArchiveStreamProfile, packedUnfedOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_PACKED_UNREQUESTED_OFFSET,
+        offsetof(config::ArchiveStreamProfile, packedUnrequestedOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_ISSUE_INDEX_OFFSET,
+        offsetof(config::ArchiveStreamProfile, issueIndexOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_WAIT_INDEX_OFFSET,
+        offsetof(config::ArchiveStreamProfile, waitIndexOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STATE_DELIVERED_OFFSET,
+        offsetof(config::ArchiveStreamProfile, deliveredOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_ARCHIVE_STREAM_UNSUPPORTED_RESULT,
+        offsetof(config::ArchiveStreamProfile, unsupportedResult),
+        FieldKind::RequiredConstant),
+};
+
+void ReadArchiveStreamProfile(
+    const XScalAddressLibraryV1& addresses,
+    config::ArchiveStreamProfile& archiveStream) noexcept {
+    ReadProfileFields(addresses, kArchiveStreamFields, archiveStream);
+}
+
+// A database for a build whose layout was not verified carries these IDs with
+// value 0, so a zero constant means unavailable. sceneGraphGlobal is optional
+// and read separately.
+constexpr std::array kPlayerMapPositionFields{
+    Field(
+        XSCAL_ADDRESS_LOCAL_PLAYER_GLOBAL,
+        offsetof(config::NativePlayerMapPositionProfile, localPlayerGlobal),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_LOCAL_PLAYER_PRIMARY_VTABLE,
+        offsetof(config::NativePlayerMapPositionProfile, localPlayerPrimaryVtable),
+        FieldKind::Rva),
+    Field(
+        XSCAL_ADDRESS_MAP_WORLD_BOUNDS_GLOBAL,
+        offsetof(config::NativePlayerMapPositionProfile, mapWorldBoundsGlobal),
+        FieldKind::Rva),
+    Field(
+        XSCAL_CONSTANT_REFERENCE_POSITION_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, referencePositionOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_REFERENCE_PARENT_CELL_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, referenceParentCellOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_CELL_FLAGS_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, cellFlagsOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_CELL_WORLD_SPACE_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, cellWorldSpaceOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_WORLD_SPACE_MAP_SCALE_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, worldSpaceMapScaleOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_WORLD_SPACE_MAP_OFFSET_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, worldSpaceMapOffsetOffset),
+        FieldKind::RequiredConstant),
+    Field(
+        XSCAL_CONSTANT_WORLD_SPACE_MAP_BOUNDS_OFFSET,
+        offsetof(config::NativePlayerMapPositionProfile, worldSpaceMapBoundsOffset),
+        FieldKind::RequiredConstant),
+};
+
+void ReadPlayerMapPositionProfile(
+    const XScalAddressLibraryV1& addresses,
+    config::NativePlayerMapPositionProfile& position) noexcept {
+    ReadProfileFields(addresses, kPlayerMapPositionFields, position);
+    // referencePositionOffset is a RequiredConstant, so it is 0 unless the
+    // whole table resolved.
+    if (position.referencePositionOffset != 0 &&
+        !ReadRva(addresses, XSCAL_ADDRESS_LOOK_EDITOR_SCENE_GRAPH, position.sceneGraphGlobal)) {
+        position.sceneGraphGlobal = 0;
     }
 }
 
