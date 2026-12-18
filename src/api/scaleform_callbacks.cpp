@@ -137,6 +137,39 @@ struct ScaleformCallbackDefinition final {
     return (allowZero || decoded != 0) && decoded <= maximum;
 }
 
+// Same rules as DecodeUnsignedCandidate, for values a C++ plugin passed.
+[[nodiscard]] bool DecodeUnsignedValue(
+    const XScalScaleformValue& value,
+    std::uint32_t maximum,
+    bool allowZero,
+    std::uint32_t& decoded) noexcept {
+    decoded = 0;
+    switch (value.type) {
+        case XSCAL_SCALEFORM_VALUE_INT32:
+            if (value.value.int32Value < 0) {
+                return false;
+            }
+            decoded = static_cast<std::uint32_t>(value.value.int32Value);
+            break;
+        case XSCAL_SCALEFORM_VALUE_UINT32:
+            decoded = value.value.uint32Value;
+            break;
+        case XSCAL_SCALEFORM_VALUE_NUMBER: {
+            const double number = value.value.numberValue;
+            if (!std::isfinite(number) || number < 0.0 ||
+                std::trunc(number) != number ||
+                number > static_cast<double>(maximum)) {
+                return false;
+            }
+            decoded = static_cast<std::uint32_t>(number);
+            break;
+        }
+        default:
+            return false;
+    }
+    return (allowZero || decoded != 0) && decoded <= maximum;
+}
+
 [[nodiscard]] bool TryGetUnsignedArgument(
     const ScaleformCall& call,
     std::size_t argumentIndex,
@@ -144,6 +177,11 @@ struct ScaleformCallbackDefinition final {
     bool allowZero,
     std::uint32_t& decoded) noexcept {
     decoded = 0;
+    if (call.values != nullptr) {
+        return argumentIndex < call.argumentCount &&
+            DecodeUnsignedValue(
+                call.values[argumentIndex], maximum, allowZero, decoded);
+    }
     if (call.arguments == nullptr || call.argumentCount <= argumentIndex) {
         return false;
     }
@@ -265,7 +303,8 @@ struct ScaleformCallbackDefinition final {
     const ScaleformCallbackTargets& targets,
     FileCommand command) noexcept {
     call.result->SetBoolean(false);
-    if (call.arguments == nullptr || call.argumentCount < 2) {
+    if ((call.arguments == nullptr && call.values == nullptr) ||
+        call.argumentCount < 2) {
         return true;
     }
 
@@ -997,6 +1036,19 @@ template <GamepadOperation kOperation>
     std::string_view name,
     const ScaleformCall& call,
     PluginScaleformDispatch dispatch) noexcept {
+    if (call.values != nullptr) {
+        // already plain values, nothing to decode
+        if (call.argumentCount == 0 ||
+            call.argumentCount - 1 > XSCAL_SCALEFORM_MAX_ARGUMENTS) {
+            return false;
+        }
+        const auto count = static_cast<std::uint32_t>(call.argumentCount - 1);
+        XScalScaleformValue result{};
+        if (!dispatch(name, count != 0 ? call.values + 1 : nullptr, count, result)) {
+            return false;
+        }
+        return SetPluginResult(result, *call.result);
+    }
     if (call.arguments == nullptr || call.argumentCount == 0 ||
         call.argumentCount - 1 > XSCAL_SCALEFORM_MAX_ARGUMENTS) {
         return false;
@@ -1071,7 +1123,8 @@ void AppendDebugLogValue(
     const ScaleformCall& call,
     const ScaleformCallbackTargets&) noexcept {
     call.result->SetBoolean(false);
-    if (call.arguments == nullptr || call.argumentCount < 2) {
+    if ((call.arguments == nullptr && call.values == nullptr) ||
+        call.argumentCount < 2) {
         return true;
     }
 
@@ -1103,7 +1156,9 @@ void AppendDebugLogValue(
                 text.push_back(' ');
             }
             XScalScaleformValue value{};
-            if (!DecodePluginArgument(
+            if (call.values != nullptr) {
+                value = call.values[index];
+            } else if (!DecodePluginArgument(
                     arguments + index * layout::kFunctionArgumentSize, value)) {
                 text.append("[value]");
                 continue;
@@ -1359,6 +1414,137 @@ bool ScaleformCallbackRouter::Dispatch(
     return callback != nullptr
         ? callback->callback(call, targets)
         : DispatchPluginScaleform(name, call, pluginDispatch_);
+}
+
+
+namespace {
+
+// These need the calling movie, or read AS3 objects in the HUD, which isn't
+// safe from whatever thread a plugin calls on.
+constexpr std::array kMovieOnlyCalls{
+    std::string_view{"Game.GetAS3Object"},
+    std::string_view{"log"},
+    std::string_view{"xsGetEnemyMeterData"},
+    std::string_view{"xsGetStealthMeterData"},
+};
+
+std::atomic<const ScaleformCallbackRouter*> nativeCallRouter{};
+
+[[nodiscard]] bool ToPluginValue(
+    const ScaleformResult& result,
+    XScalScaleformValue& value) noexcept {
+    value = {};
+    switch (result.kind) {
+        case ScaleformResultKind::Undefined:
+            value.type = XSCAL_SCALEFORM_VALUE_UNDEFINED;
+            return true;
+        case ScaleformResultKind::Boolean:
+            value.type = XSCAL_SCALEFORM_VALUE_BOOLEAN;
+            value.value.booleanValue = result.booleanValue ? 1 : 0;
+            return true;
+        case ScaleformResultKind::Int32:
+            value.type = XSCAL_SCALEFORM_VALUE_INT32;
+            value.value.int32Value = result.int32Value;
+            return true;
+        case ScaleformResultKind::UInt32:
+            value.type = XSCAL_SCALEFORM_VALUE_UINT32;
+            value.value.uint32Value = result.uint32Value;
+            return true;
+        case ScaleformResultKind::Number:
+            value.type = XSCAL_SCALEFORM_VALUE_NUMBER;
+            value.value.numberValue = result.numberValue;
+            return true;
+        case ScaleformResultKind::String:
+            value.type = XSCAL_SCALEFORM_VALUE_STRING;
+            value.stringLength = static_cast<std::uint32_t>(result.stringValue.size());
+            value.value.stringValue = result.stringValue.c_str();
+            return true;
+        default:
+            // an AS3 object; the movie-only list keeps those calls out
+            return false;
+    }
+}
+
+std::int32_t __cdecl NativeCall(
+    void*,
+    const char* name,
+    const XScalScaleformValue* arguments,
+    std::uint32_t argumentCount,
+    XScalCallResultFn receive,
+    void* userData) noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    if (router == nullptr || name == nullptr) {
+        return 0;
+    }
+    const std::size_t length =
+        strnlen(name, ScaleformCallbackRouter::kMaximumNameLength + 1);
+    ScaleformResult result;
+    if (!router->DispatchNative({name, length}, arguments, argumentCount, result)) {
+        return 0;
+    }
+    if (receive == nullptr) {
+        return 1;
+    }
+    XScalScaleformValue value{};
+    if (!ToPluginValue(result, value)) {
+        return 0;
+    }
+    receive(userData, &value);
+    return 1;
+}
+
+constexpr XScalCallsV1 kCallsInterface{
+    sizeof(XScalCallsV1),
+    XSCAL_CALLS_API_VERSION,
+    nullptr,
+    &NativeCall,
+};
+
+}
+
+bool ScaleformCallbackRouter::DispatchNative(
+    std::string_view name,
+    const XScalScaleformValue* arguments,
+    std::uint32_t argumentCount,
+    ScaleformResult& result) const noexcept {
+    if (name.empty() || name.size() > kMaximumNameLength ||
+        argumentCount > XSCAL_SCALEFORM_MAX_ARGUMENTS ||
+        (argumentCount != 0 && arguments == nullptr)) {
+        return false;
+    }
+    if (std::find(kMovieOnlyCalls.begin(), kMovieOnlyCalls.end(), name) !=
+        kMovieOnlyCalls.end()) {
+        return false;
+    }
+    // Slot 0 holds the name so the handlers read argument N at index N, the
+    // same as with game records.
+    std::array<XScalScaleformValue, XSCAL_SCALEFORM_MAX_ARGUMENTS + 1> values{};
+    values[0].type = XSCAL_SCALEFORM_VALUE_STRING;
+    values[0].stringLength = static_cast<std::uint32_t>(name.size());
+    values[0].value.stringValue = name.data();
+    for (std::uint32_t index = 0; index < argumentCount; ++index) {
+        const XScalScaleformValue& argument = arguments[index];
+        // a null string pointer with a length would crash the first handler
+        // that reads it
+        if (argument.type == XSCAL_SCALEFORM_VALUE_STRING &&
+            argument.stringLength != 0 && argument.value.stringValue == nullptr) {
+            return false;
+        }
+        values[index + 1] = argument;
+    }
+    ScaleformCall call{};
+    call.argumentCount = static_cast<std::size_t>(argumentCount) + 1;
+    call.result = &result;
+    call.values = values.data();
+    return Dispatch(name, call);
+}
+
+void SetNativeCallRouter(const ScaleformCallbackRouter* router) noexcept {
+    nativeCallRouter.store(router, std::memory_order_release);
+}
+
+const XScalCallsV1* NativeCallsInterface() noexcept {
+    return &kCallsInterface;
 }
 
 }

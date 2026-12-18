@@ -3,6 +3,7 @@
 #include "xscal/plugin_api.h"
 #include "address/address_library_v3.hpp"
 #include "api/json_interface.hpp"
+#include "api/scaleform_callbacks.hpp"
 #include "common/json.hpp"
 #include "config/target_profile.hpp"
 #include "platform/diagnostics.hpp"
@@ -172,6 +173,10 @@ const void* __cdecl QueryHostInterface(
     if (maximumVersion >= 1u &&
         std::strcmp(name, XSCAL_PROTO_SYNC_INTERFACE) == 0) {
         return sync::ProtoSyncInterface();
+    }
+    if (maximumVersion >= 1u &&
+        std::strcmp(name, XSCAL_CALLS_INTERFACE) == 0) {
+        return NativeCallsInterface();
     }
     return nullptr;
 }

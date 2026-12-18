@@ -24,9 +24,14 @@ struct TextStyle final {
     std::uint32_t color;
 };
 
-constexpr TextStyle kTitleStyle{14.0, true, 0xE0E0E0};
+// The game's header colour (GlobalFunc.COLOR_TEXT_HEADER), as on the boot logo and the FPS of the
+// performance panel.
+constexpr std::uint32_t kHeaderColor = 0xF5CB5B;
+
+// constexpr TextStyle kTitleStyle{14.0, true, 0xE0E0E0};
+constexpr TextStyle kTitleStyle{14.0, true, kHeaderColor};
 constexpr TextStyle kBuildDetailsStyle{14.0, false, 0xBABABA};
-constexpr TextStyle kLabelStyle{12.0, false, 0xE0E0E0};
+constexpr TextStyle kLabelStyle{12.0, false, kHeaderColor};
 constexpr TextStyle kValueStyle{12.0, false, 0xBABABA};
 
 // Row offsets from the top of the block.

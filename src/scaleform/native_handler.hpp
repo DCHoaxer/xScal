@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+struct XScalScaleformValue;
+
 namespace sf {
 
 class ScaleformCallbackRouter;
@@ -133,6 +135,10 @@ struct ScaleformCall final {
     void* movie{};
     void* thisObject{};
     void* argumentFrame{};
+    // Calls from C++ plugins have no game records; their arguments come
+    // already decoded here, same indexes (0 is the call name), and arguments
+    // stays null.
+    const XScalScaleformValue* values{};
 };
 
 // The native FunctionHandler reads its parameter pointer from

@@ -5,6 +5,7 @@
 #include "scaleform/memory_access.hpp"
 #include "scaleform/scaleform_layout.hpp"
 #include "scaleform/value.hpp"
+#include "xscal/plugin_api.h"
 
 #include <atomic>
 #include <bit>
@@ -393,6 +394,17 @@ bool TryGetScaleformStringArgument(
     std::string_view& decodedString,
     std::size_t maximumBytesToInspect) noexcept {
     decodedString = {};
+    if (call.values != nullptr) {
+        if (argumentIndex >= call.argumentCount)
+            return false;
+        const XScalScaleformValue& value = call.values[argumentIndex];
+        if (value.type != XSCAL_SCALEFORM_VALUE_STRING ||
+            (value.stringLength != 0 && value.value.stringValue == nullptr) ||
+            value.stringLength > maximumBytesToInspect)
+            return false;
+        decodedString = {value.value.stringValue, value.stringLength};
+        return true;
+    }
     if (call.arguments == nullptr || argumentIndex >= call.argumentCount ||
         argumentIndex > (std::numeric_limits<std::size_t>::max)() / layout::kFunctionArgumentSize) {
         return false;

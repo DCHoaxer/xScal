@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -121,8 +122,15 @@ struct PanelState final {
     double refreshMs{};
     double ticksPerMs{1.0};
     LARGE_INTEGER lastSample{};
-    // The panel key after ResolvePanelKey.
-    std::uint8_t key{};
+    // The panel key after ResolvePanelKey. The menu hint reads key and layout
+    // from the UI thread, hence the atomics.
+    std::atomic<std::uint8_t> key{};
+    std::atomic<HKL> layout{};
+    // What xscal.ini asked for, kept so a layout switch can map it again.
+    std::uint8_t configuredKey{};
+    // Thread of the game window; its layout is the one that turns key presses
+    // into key codes. 0 until the first frame.
+    DWORD windowThread{};
     std::uint32_t outputWidth{};
     std::uint32_t outputHeight{};
     // Inspect-mode cursor in panel pixels.
@@ -1050,19 +1058,56 @@ void ReadArrows(PanelState& state) noexcept {
     }
 }
 
+constexpr std::uint8_t kUsPanelKey = 0xC0;
+constexpr UINT kKeyBelowEscape = 0x29;
+
+// Kana/kanji/IME toggles and the DBE codes. The Japanese key below Esc is
+// half/full width: it flips the IME and swaps between 0xF3 and 0xF4 on every
+// press, so it can't work as a toggle key.
+[[nodiscard]] bool IsImeKey(UINT key) noexcept {
+    return (key >= 0x15 && key <= 0x1F) || key == VK_PROCESSKEY || (key >= 0xF0 && key <= 0xF5);
+}
+
 // 0xC0 (VK_OEM_3) is ~ only on US layouts. On a French AZERTY keyboard the
 // key below Esc is ² and reports VK_OEM_7, and ~ needs AltGr, so the default
 // panel key could not be pressed there. The default is mapped to the key below
-// Esc (scan code 0x29) in the active layout; any other configured key is kept.
-[[nodiscard]] std::uint8_t ResolvePanelKey(std::uint8_t configured) noexcept {
-    constexpr std::uint8_t kUsDefault = 0xC0;
-    constexpr UINT kKeyBelowEscape = 0x29;
-    if (configured != kUsDefault)
+// Esc (scan code 0x29) in the given layout; any other configured key is kept.
+[[nodiscard]] std::uint8_t ResolvePanelKey(std::uint8_t configured, HKL layout) noexcept {
+    if (configured != kUsPanelKey)
         return configured;
-    const UINT mapped = ::MapVirtualKeyExW(kKeyBelowEscape, MAPVK_VSC_TO_VK, ::GetKeyboardLayout(0));
+    const UINT mapped = ::MapVirtualKeyExW(kKeyBelowEscape, MAPVK_VSC_TO_VK, layout);
     if (mapped == 0 || mapped > 0xFF)
         return configured;
+    if (IsImeKey(mapped))
+        return VK_F1;
     return static_cast<std::uint8_t>(mapped);
+}
+
+// The key below Esc reports a different code per layout (German ^ is
+// VK_OEM_5, US ~ is VK_OEM_3), so after Alt+Shift the old code is dead.
+// Checked every frame; GetKeyboardLayout is cheap and the remap only runs
+// when the layout really changed.
+void FollowKeyboardLayout(PanelState& state) noexcept {
+    if (state.windowThread == 0)
+        return;
+    const HKL layout = ::GetKeyboardLayout(state.windowThread);
+    if (layout == nullptr || layout == state.layout.load(std::memory_order_relaxed))
+        return;
+    state.layout.store(layout, std::memory_order_relaxed);
+    const std::uint8_t oldKey = state.key.load(std::memory_order_relaxed);
+    const std::uint8_t newKey = ResolvePanelKey(state.configuredKey, layout);
+    if (newKey == oldKey)
+        return;
+    // Left registered: InputState doesn't count registrations, and a plugin
+    // may be using that key too. Unsuppressed so the game gets it back.
+    (void)state.input->UnsuppressKey(oldKey);
+    if (!state.input->RegisterKey(newKey))
+        DiagnosticLogFormat("xScal perf panel: could not register panel key 0x%02X", newKey);
+    state.key.store(newKey, std::memory_order_relaxed);
+    // a key held through the switch shouldn't count as a fresh press
+    state.keyWasDown = state.input->IsKeyPressed(newKey);
+    state.framesUntilSuppress = 0;
+    DiagnosticLogFormat("xScal perf panel: keyboard layout changed, panel key is now 0x%02X", newKey);
 }
 
 void ReadKeys(PanelState& state) noexcept {
@@ -1385,7 +1430,12 @@ void InstallPerfPanel(InputState& input) noexcept {
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     state.ticksPerMs = static_cast<double>(frequency.QuadPart) / 1000.0;
-    state.key = ResolvePanelKey(settings.key);
+    // state.key = ResolvePanelKey(settings.key);
+    state.configuredKey = settings.key;
+    // The game window's thread isn't known yet; the first frame corrects this
+    // if its layout differs.
+    state.layout.store(::GetKeyboardLayout(0), std::memory_order_relaxed);
+    state.key.store(ResolvePanelKey(settings.key, state.layout.load()), std::memory_order_relaxed);
     bool registered = input.RegisterKey(state.key) && input.RegisterKey(VK_SHIFT) &&
         input.RegisterKey(VK_ESCAPE) && input.RegisterKey(VK_DELETE);
     for (const std::uint8_t key : kArrowKeys)
@@ -1396,26 +1446,47 @@ void InstallPerfPanel(InputState& input) noexcept {
     panel = &state;
 }
 
+// The menu font is only trusted with Latin-1; Cyrillic or kana can come out as
+// boxes when the game runs in English.
+[[nodiscard]] bool IsLatin1(const wchar_t* text) noexcept {
+    for (; *text != L'\0'; ++text) {
+        if (static_cast<unsigned int>(*text) > 0xFF)
+            return false;
+    }
+    return true;
+}
+
 bool PerfPanelKeyLabel(char* out, std::size_t size) noexcept {
-    if (out == nullptr || size == 0 || panel == nullptr || panel->key == 0)
+    if (out == nullptr || size == 0 || panel == nullptr)
+        return false;
+    const std::uint8_t key = panel->key.load(std::memory_order_relaxed);
+    if (key == 0)
         return false;
     out[0] = '\0';
-    const HKL layout = ::GetKeyboardLayout(0);
+    // Same layout the key was resolved with, not this thread's.
+    HKL layout = panel->layout.load(std::memory_order_relaxed);
+    if (layout == nullptr)
+        layout = ::GetKeyboardLayout(0);
     // The character the key types without Shift. Dead keys such as ^ on German
     // layouts have the top bit set.
-    const UINT character = ::MapVirtualKeyExW(panel->key, MAPVK_VK_TO_CHAR, layout) & 0x7FFF;
+    const UINT character = ::MapVirtualKeyExW(key, MAPVK_VK_TO_CHAR, layout) & 0x7FFF;
+    const UINT scanCode = ::MapVirtualKeyExW(key, MAPVK_VK_TO_VSC, layout);
     wchar_t label[32]{};
-    if (character == L'`') {
+    if (character == L'`' && key == VK_OEM_3) {
         // The US key is printed with ~ on its top half, and the hint always
-        // named it that way.
+        // named it that way. UK has ` on VK_OEM_8 and ~ on another key, so
+        // it gets the ` instead.
         label[0] = L'~';
-    } else if (character >= 0x20) {
+    } else if (character >= 0x20 && character <= 0xFF) {
         label[0] = static_cast<wchar_t>(character);
+    } else if (character > 0xFF && scanCode == kKeyBelowEscape) {
+        // ё and friends: those keyboards print the US `~ on the same key.
+        label[0] = L'~';
     } else {
         // Keys that type nothing, such as F1, use the layout's key name.
-        const UINT scanCode = ::MapVirtualKeyExW(panel->key, MAPVK_VK_TO_VSC, layout);
         if (scanCode == 0 ||
-            ::GetKeyNameTextW(static_cast<LONG>(scanCode << 16), label, static_cast<int>(std::size(label))) <= 0)
+            ::GetKeyNameTextW(static_cast<LONG>(scanCode << 16), label, static_cast<int>(std::size(label))) <= 0 ||
+            !IsLatin1(label))
             return false;
     }
     const int written = ::WideCharToMultiByte(
@@ -1455,6 +1526,12 @@ void DrawPerfPanel(
     if (panel == nullptr || swapChain == nullptr || device == nullptr || context == nullptr) {
         return;
     }
+    if (panel->windowThread == 0) {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if (SUCCEEDED(swapChain->GetDesc(&desc)) && desc.OutputWindow != nullptr)
+            panel->windowThread = ::GetWindowThreadProcessId(desc.OutputWindow, nullptr);
+    }
+    FollowKeyboardLayout(*panel);
     ReadKeys(*panel);
     ApplyBa2ModChanges();
     TakeSampleIfDue(*panel);

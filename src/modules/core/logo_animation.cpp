@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <utility>
 
@@ -25,27 +26,40 @@ constexpr double kLogoSize = 86.4 * 2.0 / 3.0;
 constexpr double kLogoInset = 16.0;
 constexpr double kMenuHeight = 720.0;
 
-constexpr std::uint32_t kRingColor = 0xFF7700;
-constexpr std::uint32_t kHoleColor = 0x101010;
-constexpr std::uint32_t kGearColor = 0x1E6E8E;
+// The game's header colour (GlobalFunc.COLOR_TEXT_HEADER), which the performance panel uses for FPS.
+constexpr std::uint32_t kLineColor = 0xF5CB5B;
+// The ring, and the gears and the F inside it.
+constexpr double kRingLineThickness = 8.0;
+constexpr double kInnerLineThickness = 6.0;
 
-constexpr double kRingRadius = 147.0;
+// The line's outer edge stays inside the canvas mask.
+// constexpr double kRingRadius = 147.0;
+constexpr double kRingRadius = 145.0;
 constexpr double kGearBodyRadius = 97.0;
 constexpr double kGearTipRadius = 121.0;
 constexpr double kGearToothHalfWidth = 22.0;
 constexpr int kGearTeeth = 8;
 
-// The band of the ring that fades out. Its left edge is hidden under the gear hole.
+// The band on the right of the ring fades out, so the text can pass through the ring. The band is the
+// part of the canvas right of kBandLeft and within kBandHalfHeight of the center; the ring arc and the
+// gear outline left in the ring are split along its edges, as the filled ring and gear hole were.
 constexpr double kBandLeft = 75.0;
 constexpr double kBandHalfHeight = 84.0;
+constexpr double kBandRight = kCanvasSize;
 constexpr double kArcStepDegrees = 3.0;
 
-// The F on the gear, traced from the logo, centered on the gear and inside its body radius.
-constexpr std::int8_t kFStem[][2] = {
-    {17, -59}, {63, -59}, {58, -31}, {25, -30}, {17, -26}, {13, -18}, {2, 35}, {-3, 44}, {-11, 52},
-    {-20, 57}, {-27, 59}, {-63, 59}, {-57, 28}, {-33, 28}, {-27, 23}, {-16, -31}, {-10, -42}, {2, -53}};
-constexpr std::int8_t kFUpperBar[][2] = {{28, -17}, {54, -17}, {51, 0}, {24, 0}};
-constexpr std::int8_t kFLowerBar[][2] = {{22, 8}, {48, 8}, {45, 25}, {18, 25}};
+// The F on the gear, traced from the logo, centered on the gear and inside its body radius. The bars
+// reach the stem so the F is drawn as one outline.
+constexpr std::int8_t kFOutline[][2] = {
+    {17, -59}, {63, -59}, {58, -31}, {25, -30}, {17, -26}, {13, -17}, {54, -17}, {51, 0},  {9, 0},
+    {8, 8},    {48, 8},   {45, 25},  {4, 25},   {2, 35},   {-3, 44},  {-11, 52}, {-20, 57}, {-27, 59},
+    {-63, 59}, {-57, 28}, {-33, 28}, {-27, 23}, {-16, -31}, {-10, -42}, {2, -53}};
+
+// The ring is cut away inside the gear's outline grown by this much, so it passes behind the gear with a
+// gap. kGearHoleSize covers the ring at every position and rotation of the gear.
+constexpr double kGearGap = kInnerLineThickness / 2.0 + 6.0;
+constexpr double kGearHoleSize = 1200.0;
+constexpr int kGearCorners = kGearTeeth * 4;
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -59,6 +73,9 @@ constexpr double kMotionMs = (kLastPosition - 1.0) * kPositionMs;
 constexpr double kHoldStartMs = kFirstPauseMs + kMotionMs;
 constexpr double kHoldMs = 2400.0;
 constexpr double kEndMs = kHoldStartMs + kHoldMs + kMotionMs;
+// The logo fades in at the start of the first pause and fades out after the motion ends.
+constexpr double kFadeInMs = 450.0;
+constexpr double kFadeOutMs = 600.0;
 constexpr double kDotsStepMs = 260.0;
 
 // Canvas x at evenly spaced timeline positions.
@@ -82,6 +99,9 @@ constexpr double kTitleSize = 80.0;
 constexpr double kStatusY = 160.0;
 constexpr double kStatusSize = 40.0;
 constexpr double kTextGutter = 2.0;
+// Final canvas x of the text's left edge: right of the gear outline left in the ring, so the text runs
+// from there through the opening of the faded band and does not cover the outline.
+constexpr double kTextLeft = -80.0;
 constexpr const char* kStatusTexts[] = {"Booting...", "Booting", "Booting.", "Booting.."};
 
 constexpr std::uint32_t kCreateAttempts = 600;
@@ -96,7 +116,12 @@ constexpr std::uint32_t kCreateAttempts = 600;
     if (ms < kHoldStartMs + kHoldMs) {
         return kLastPosition;
     }
-    return kLastPosition - (ms - kHoldStartMs - kHoldMs) / kPositionMs;
+    return (std::max)(0.0, kLastPosition - (ms - kHoldStartMs - kHoldMs) / kPositionMs);
+}
+
+// Smoothstep: starts and ends with zero speed, so the fades have no visible start or stop.
+[[nodiscard]] double easeInOut(double t) noexcept {
+    return t * t * (3.0 - 2.0 * t);
 }
 
 template <std::size_t Count>
@@ -120,17 +145,29 @@ void lineTo(const xscal::Value& graphics, double x, double y) noexcept {
     graphics.call("lineTo", x, y);
 }
 
-void fillPolygon(
+// scaleMode "normal" thins the lines with the logo's scale, so they keep their width relative to the
+// logo at every screen size.
+void setLineStyle(const xscal::Value& graphics, double thickness) noexcept {
+    graphics.call(
+        "lineStyle",
+        thickness,
+        kLineColor,
+        1.0,
+        false,
+        static_cast<const char*>("normal"),
+        static_cast<const char*>("round"),
+        static_cast<const char*>("round"));
+}
+
+void strokePolygon(
     const xscal::Value& graphics,
-    std::uint32_t color,
     const std::int8_t (*points)[2],
     std::size_t count) noexcept {
-    graphics.call("beginFill", color, 1.0);
     graphics.call("moveTo", static_cast<double>(points[0][0]), static_cast<double>(points[0][1]));
     for (std::size_t index = 1; index < count; ++index) {
         lineTo(graphics, points[index][0], points[index][1]);
     }
-    graphics.call("endFill");
+    lineTo(graphics, points[0][0], points[0][1]);
 }
 
 void drawArc(const xscal::Value& graphics, double firstDegrees, double lastDegrees) noexcept {
@@ -143,34 +180,72 @@ void drawArc(const xscal::Value& graphics, double firstDegrees, double lastDegre
     }
 }
 
-void drawGear(const xscal::Value& sprite, std::uint32_t color) noexcept {
-    const xscal::Value graphics = sprite.get("graphics");
-    graphics.call("beginFill", color, 1.0);
-    const double toothAngle = std::asin(kGearToothHalfWidth / kGearBodyRadius);
-    graphics.call(
-        "moveTo",
-        kGearBodyRadius * std::cos(-toothAngle),
-        kGearBodyRadius * std::sin(-toothAngle));
-    for (int tooth = 0; tooth < kGearTeeth; ++tooth) {
-        const double angle = tooth * 2.0 * kPi / kGearTeeth;
-        const double cosine = std::cos(angle);
-        const double sine = std::sin(angle);
-        lineTo(
-            graphics,
-            kGearBodyRadius * std::cos(angle - toothAngle),
-            kGearBodyRadius * std::sin(angle - toothAngle));
-        lineTo(
-            graphics,
-            kGearTipRadius * cosine + kGearToothHalfWidth * sine,
-            kGearTipRadius * sine - kGearToothHalfWidth * cosine);
-        lineTo(
-            graphics,
-            kGearTipRadius * cosine - kGearToothHalfWidth * sine,
-            kGearTipRadius * sine + kGearToothHalfWidth * cosine);
-        lineTo(
-            graphics,
-            kGearBodyRadius * std::cos(angle + toothAngle),
-            kGearBodyRadius * std::sin(angle + toothAngle));
+struct Point {
+    double x;
+    double y;
+};
+
+// Corner of the gear outline grown by offset, in order of increasing angle, which is clockwise on screen.
+[[nodiscard]] Point gearCorner(int corner, double offset) noexcept {
+    const double body = kGearBodyRadius + offset;
+    const double tip = kGearTipRadius + offset;
+    const double halfWidth = kGearToothHalfWidth + offset;
+    const double toothAngle = std::asin(halfWidth / body);
+    const double angle = (corner / 4) * 2.0 * kPi / kGearTeeth;
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    switch (corner % 4) {
+    case 0:
+        return {body * std::cos(angle - toothAngle), body * std::sin(angle - toothAngle)};
+    case 1:
+        return {tip * cosine + halfWidth * sine, tip * sine - halfWidth * cosine};
+    case 2:
+        return {tip * cosine - halfWidth * sine, tip * sine + halfWidth * cosine};
+    default:
+        return {body * std::cos(angle + toothAngle), body * std::sin(angle + toothAngle)};
+    }
+}
+
+void drawGear(const xscal::Value& graphics) noexcept {
+    const Point start = gearCorner(0, 0.0);
+    graphics.call("moveTo", start.x, start.y);
+    for (int corner = 1; corner < kGearCorners; ++corner) {
+        const Point point = gearCorner(corner, 0.0);
+        lineTo(graphics, point.x, point.y);
+    }
+    lineTo(graphics, start.x, start.y);
+}
+
+// A filled square with the grown gear outline cut out of it. The outline runs counterclockwise against
+// the clockwise square, so the cut-out stays empty under both the even-odd and the nonzero fill rule.
+void drawGearHole(const xscal::Value& graphics) noexcept {
+    graphics.call("beginFill", kLineColor, 1.0);
+    graphics.call("drawRect", -kGearHoleSize / 2.0, -kGearHoleSize / 2.0, kGearHoleSize, kGearHoleSize);
+    const Point start = gearCorner(0, kGearGap);
+    graphics.call("moveTo", start.x, start.y);
+    for (int corner = kGearCorners - 1; corner > 0; --corner) {
+        const Point point = gearCorner(corner, kGearGap);
+        lineTo(graphics, point.x, point.y);
+    }
+    lineTo(graphics, start.x, start.y);
+    graphics.call("endFill");
+}
+
+// The band rectangle, or with cutOut the gear hole square with the band rectangle cut out of it. The
+// cut-out runs counterclockwise against the clockwise square, as in drawGearHole.
+void drawBandMask(const xscal::Value& graphics, bool cutOut) noexcept {
+    graphics.call("beginFill", kLineColor, 1.0);
+    if (!cutOut) {
+        graphics.call(
+            "drawRect", kBandLeft, -kBandHalfHeight, kBandRight - kBandLeft, 2.0 * kBandHalfHeight);
+    } else {
+        graphics.call(
+            "drawRect", -kGearHoleSize / 2.0, -kGearHoleSize / 2.0, kGearHoleSize, kGearHoleSize);
+        graphics.call("moveTo", kBandLeft, -kBandHalfHeight);
+        lineTo(graphics, kBandLeft, kBandHalfHeight);
+        lineTo(graphics, kBandRight, kBandHalfHeight);
+        lineTo(graphics, kBandRight, -kBandHalfHeight);
+        lineTo(graphics, kBandLeft, -kBandHalfHeight);
     }
     graphics.call("endFill");
 }
@@ -192,7 +267,7 @@ void drawGear(const xscal::Value& sprite, std::uint32_t color) noexcept {
         field.set("text", text) &&
         field.set("embedFonts", false) &&
         field.setTextFormat(format) &&
-        field.set("textColor", kRingColor);
+        field.set("textColor", kLineColor);
 }
 
 [[nodiscard]] bool addText(
@@ -211,7 +286,6 @@ void drawGear(const xscal::Value& sprite, std::uint32_t color) noexcept {
         field.set("selectable", false) &&
         field.set("mouseEnabled", false) &&
         setFieldText(movie, field, text, size) &&
-        field.set("filters", styleText.get("filters")) &&
         field.set("antiAliasType", styleText.get("antiAliasType")) &&
         parent.call("addChild", field).valid();
 }
@@ -260,7 +334,7 @@ public:
         case Step::Play: {
             const std::chrono::duration<double, std::milli> elapsed =
                 std::chrono::steady_clock::now() - startTime_;
-            if (elapsed.count() >= kEndMs) {
+            if (elapsed.count() >= kEndMs + kFadeOutMs) {
                 (void)movie.get("root1.Menu_mc").call("removeChild", movie.load(logoRef_));
                 dropRefs(movie);
                 step_ = Step::ShowText;
@@ -296,48 +370,54 @@ private:
         if (!menu.isObject() || logo.type() != XSCAL_MOVIE_TYPE_DISPLAY_OBJECT) {
             return false;
         }
-        const xscal::Value content = movie.create("flash.display.Sprite");
+        xscal::Value content = movie.create("flash.display.Sprite");
         const xscal::Value canvasMask = movie.create("flash.display.Sprite");
-        const xscal::Value ring = movie.create("flash.display.Sprite");
+        xscal::Value rings = movie.create("flash.display.Sprite");
+        xscal::Value ring = movie.create("flash.display.Sprite");
         xscal::Value band = movie.create("flash.display.Sprite");
-        const xscal::Value hole = movie.create("flash.display.Sprite");
+        const xscal::Value ringMask = movie.create("flash.display.Sprite");
+        const xscal::Value bandMask = movie.create("flash.display.Sprite");
+        xscal::Value gearHole = movie.create("flash.display.Sprite");
         xscal::Value gear = movie.create("flash.display.Sprite");
-        if (!addSprite(logo, content) || !addSprite(logo, canvasMask) || !addSprite(content, ring) ||
-            !addSprite(content, band) || !addSprite(content, hole) || !addSprite(content, gear)) {
+        if (!addSprite(logo, content) || !addSprite(logo, canvasMask) || !addSprite(content, rings) ||
+            !addSprite(rings, ring) || !addSprite(rings, band) || !addSprite(rings, ringMask) ||
+            !addSprite(rings, bandMask) || !addSprite(content, gearHole) ||
+            !addSprite(content, gear)) {
             return false;
         }
+        drawGearHole(gearHole.get("graphics"));
+        drawBandMask(ringMask.get("graphics"), true);
+        drawBandMask(bandMask.get("graphics"), false);
 
         // The gear and the text move past the edges of the canvas.
         const xscal::Value maskGraphics = canvasMask.get("graphics");
-        maskGraphics.call("beginFill", kRingColor, 1.0);
+        maskGraphics.call("beginFill", kLineColor, 1.0);
         maskGraphics.call("drawRect", -kCenter, -kCenter, kCanvasSize, kCanvasSize);
         maskGraphics.call("endFill");
-        if (!content.set("mask", canvasMask)) {
-            return false;
-        }
 
         const double bandDegrees =
             std::asin(kBandHalfHeight / kRingRadius) * 180.0 / kPi;
+        const double bandRadians = bandDegrees * kPi / 180.0;
         const xscal::Value ringGraphics = ring.get("graphics");
-        ringGraphics.call("beginFill", kRingColor, 1.0);
-        ringGraphics.call("moveTo", kBandLeft, kBandHalfHeight);
+        setLineStyle(ringGraphics, kRingLineThickness);
+        ringGraphics.call(
+            "moveTo", kRingRadius * std::cos(bandRadians), kRingRadius * std::sin(bandRadians));
         drawArc(ringGraphics, bandDegrees, 360.0 - bandDegrees);
-        lineTo(ringGraphics, kBandLeft, -kBandHalfHeight);
-        ringGraphics.call("endFill");
+        setLineStyle(ringGraphics, kInnerLineThickness);
+        drawGear(ringGraphics);
 
         const xscal::Value bandGraphics = band.get("graphics");
-        bandGraphics.call("beginFill", kRingColor, 1.0);
-        bandGraphics.call("moveTo", kBandLeft, -kBandHalfHeight);
+        setLineStyle(bandGraphics, kRingLineThickness);
+        bandGraphics.call(
+            "moveTo", kRingRadius * std::cos(-bandRadians), kRingRadius * std::sin(-bandRadians));
         drawArc(bandGraphics, -bandDegrees, bandDegrees);
-        lineTo(bandGraphics, kBandLeft, kBandHalfHeight);
-        bandGraphics.call("endFill");
+        setLineStyle(bandGraphics, kInnerLineThickness);
+        drawGear(bandGraphics);
 
-        drawGear(hole, kHoleColor);
-        drawGear(gear, kGearColor);
         const xscal::Value gearGraphics = gear.get("graphics");
-        fillPolygon(gearGraphics, kRingColor, kFStem, std::size(kFStem));
-        fillPolygon(gearGraphics, kRingColor, kFUpperBar, std::size(kFUpperBar));
-        fillPolygon(gearGraphics, kRingColor, kFLowerBar, std::size(kFLowerBar));
+        setLineStyle(gearGraphics, kInnerLineThickness);
+        drawGear(gearGraphics);
+        strokePolygon(gearGraphics, kFOutline, std::size(kFOutline));
 
         xscal::Value title = movie.create("flash.text.TextField");
         xscal::Value status = movie.create("flash.text.TextField");
@@ -346,14 +426,14 @@ private:
             return false;
         }
 
-        // kTextX ends at the left edge of the GIF's text. The widths here depend on the game's font, so
-        // the title is centered on the canvas and the status under it from the measured widths.
+        // kTextX ends at the left edge of the GIF's text, moved here to kTextLeft. The widths depend on the
+        // game's font, so the status is centered under the title from the measured widths.
         double titleWidth{};
         double statusWidth{};
         if (!title.get("textWidth").read(titleWidth) || !status.get("textWidth").read(statusWidth)) {
             return false;
         }
-        textShift_ = kCenter - titleWidth / 2.0 - kTextX[std::size(kTextX) - 1];
+        textShift_ = kTextLeft + kCenter - kTextX[std::size(kTextX) - 1];
         statusOffset_ = (titleWidth - statusWidth) / 2.0;
 
         const double logoScale = kLogoSize / kCanvasSize;
@@ -368,13 +448,28 @@ private:
             return false;
         }
 
+        // masks last, a failed create shouldn't leave masked sprites around
+        if (!content.set("mask", canvasMask) || !rings.set("mask", gearHole) ||
+            !ring.set("mask", ringMask) || !band.set("mask", bandMask)) {
+            (void)content.remove("mask");
+            (void)rings.remove("mask");
+            (void)ring.remove("mask");
+            (void)band.remove("mask");
+            return false;
+        }
+
         logoRef_ = movie.retain(std::move(logo));
+        contentRef_ = movie.retain(std::move(content));
+        ringsRef_ = movie.retain(std::move(rings));
+        ringRef_ = movie.retain(std::move(ring));
         bandRef_ = movie.retain(std::move(band));
         gearRef_ = movie.retain(std::move(gear));
+        gearHoleRef_ = movie.retain(std::move(gearHole));
         titleRef_ = movie.retain(std::move(title));
         statusRef_ = movie.retain(std::move(status));
         statusIndex_ = 0;
-        if (!logoRef_ || !bandRef_ || !gearRef_ || !titleRef_ || !statusRef_) {
+        if (!logoRef_ || !contentRef_ || !ringsRef_ || !ringRef_ || !bandRef_ || !gearRef_ ||
+            !gearHoleRef_ || !titleRef_ || !statusRef_) {
             dropRefs(movie);
             return false;
         }
@@ -389,20 +484,27 @@ private:
     void moveLogo(const xscal::Movie& movie, double ms) {
         const double position = positionAt(ms);
 
+        const double fadeIn = (std::min)(ms / kFadeInMs, 1.0);
+        const double fadeOut = 1.0 - (std::clamp)((ms - kEndMs) / kFadeOutMs, 0.0, 1.0);
+        (void)movie.load(logoRef_).set("alpha", easeInOut(fadeIn) * easeInOut(fadeOut));
+
         const double gearX = readTable(kGearX, kGearXFirstPosition, kGearXStep, position);
         const double growth = (std::clamp)(
             (position - kGearGrowFirstPosition) / (kGearGrowLastPosition - kGearGrowFirstPosition),
             0.0,
             1.0);
         const double gearScale = 1.0 + (kGearGrownScale - 1.0) * growth;
-        const xscal::Value gear = movie.load(gearRef_);
-        (void)gear.set("x", gearX - kCenter);
-        (void)gear.set("rotation", (gearX - kCenter) / kGearRollRadius * 180.0 / kPi);
-        (void)gear.set("scaleX", gearScale);
-        (void)gear.set("scaleY", gearScale);
+        const double gearRotation = (gearX - kCenter) / kGearRollRadius * 180.0 / kPi;
+        for (const xscal::Ref* ref : {&gearRef_, &gearHoleRef_}) {
+            const xscal::Value sprite = movie.load(*ref);
+            (void)sprite.set("x", gearX - kCenter);
+            (void)sprite.set("rotation", gearRotation);
+            (void)sprite.set("scaleX", gearScale);
+            (void)sprite.set("scaleY", gearScale);
+        }
 
         const double bandAlpha =
-            1.0 - (std::clamp)((position - kBandFadeFirstPosition) / kBandFadeLength, 0.0, 1.0);
+            1.0 - easeInOut((std::clamp)((position - kBandFadeFirstPosition) / kBandFadeLength, 0.0, 1.0));
         (void)movie.load(bandRef_).set("alpha", bandAlpha);
 
         const double textX =
@@ -423,15 +525,33 @@ private:
         }
     }
 
+    // collecting these with masks still set wrecked the Scaleform heap (crash at HUD load)
+    void clearMasks(const xscal::Movie& movie) {
+        for (const xscal::Ref* ref : {&contentRef_, &ringsRef_, &ringRef_, &bandRef_}) {
+            if (*ref) {
+                (void)movie.load(*ref).remove("mask");
+            }
+        }
+    }
+
     void dropRefs(const xscal::Movie& movie) {
+        clearMasks(movie);
         movie.drop(logoRef_);
+        movie.drop(contentRef_);
+        movie.drop(ringsRef_);
+        movie.drop(ringRef_);
         movie.drop(bandRef_);
         movie.drop(gearRef_);
+        movie.drop(gearHoleRef_);
         movie.drop(titleRef_);
         movie.drop(statusRef_);
         logoRef_ = {};
+        contentRef_ = {};
+        ringsRef_ = {};
+        ringRef_ = {};
         bandRef_ = {};
         gearRef_ = {};
+        gearHoleRef_ = {};
         titleRef_ = {};
         statusRef_ = {};
     }
@@ -445,8 +565,12 @@ private:
     double textShift_{};
     double statusOffset_{};
     xscal::Ref logoRef_;
+    xscal::Ref contentRef_;
+    xscal::Ref ringsRef_;
+    xscal::Ref ringRef_;
     xscal::Ref bandRef_;
     xscal::Ref gearRef_;
+    xscal::Ref gearHoleRef_;
     xscal::Ref titleRef_;
     xscal::Ref statusRef_;
 };

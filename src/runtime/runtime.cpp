@@ -889,6 +889,7 @@ VtableHookStatus Runtime::Initialize(
         profile, moduleBase, config::GetRuntimeConfig().scaleform);
     if (bridgeStatus == VtableHookStatus::Installed) {
         initialized_ = true;
+        SetNativeCallRouter(&callbackRouter_);
         const auto gamepadFilterStatus = gamepadInputFilter_.Install(moduleBase);
         if (gamepadFilterStatus == VtableHookStatus::Installed) {
             DiagnosticLog(
