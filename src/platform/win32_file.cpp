@@ -1,5 +1,7 @@
 #include "platform/win32_file.hpp"
 
+#include "config/config.h"
+
 #include <Windows.h>
 
 #include <algorithm>
@@ -223,6 +225,31 @@ private:
     return true;
 }
 
+[[nodiscard]] bool WriteFileInPlace(
+    const ExecutableRelativePath& path,
+    std::string_view contents) noexcept {
+    UniqueFile file{::CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr)};
+    if (!file.IsValid()) {
+        return false;
+    }
+
+    if (!WriteExact(file.Get(), contents) ||
+        ::FlushFileBuffers(file.Get()) == FALSE) {
+        const DWORD error = ::GetLastError();
+        (void)file.Close();
+        ::SetLastError(error);
+        return false;
+    }
+    return file.Close();
+}
+
 }
 
 bool ResolveExecutableRelativePath(
@@ -333,6 +360,13 @@ bool WriteFileAtomically(
     }
     if (!EnsureParentDirectories(targetPath)) {
         return false;
+    }
+
+    // Writing into the file itself is not atomic. Wine reports a Unix
+    // symbolic link to a file as a regular file, so the rename below would
+    // replace the link.
+    if (config::GetRuntimeConfig().files.overwriteInPlace) {
+        return WriteFileInPlace(targetPath, contents);
     }
 
     // A symbolic link keeps pointing at the same file: the temporary file goes

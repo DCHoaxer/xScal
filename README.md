@@ -117,6 +117,17 @@ stays open until the game exits, and the game has at most 256 archive slots
 for each archive type.
 Settings are in the `[PerfPanel]` section of `xscal.ini`.
 
+## Saving files
+
+xScal saves a file by writing a temporary file and renaming it over the
+original, so a failed save leaves the original intact. When the original is a
+symbolic link, the file it points to is replaced and the link is kept.
+
+Wine and Proton report a Unix symbolic link to a file as a regular file, and
+the link is replaced there. Set `overwriteInPlace=true` in the `[Files]`
+section of `xscal.ini` to write into the file itself instead. The link is
+then kept, but a save that fails part-way leaves the file incomplete.
+
 ## Source layout
 
 - `src/address`: Address library loading
