@@ -9,8 +9,11 @@
 #include "platform/diagnostics.hpp"
 #include "platform/win32_file.hpp"
 #include "modules/core/frame_timing.hpp"
+#include "modules/core/magic_update_jobs.hpp"
 #include "modules/framegen/framegen_pack.hpp"
+#include "plugins/plugin_info.hpp"
 #include "plugins/plugin_signature.hpp"
+#include "sync/joined_server.hpp"
 #include "sync/proto_sync_interface.hpp"
 
 #include <algorithm>
@@ -563,6 +566,7 @@ HRESULT WINAPI CreateDevice(
     }
     DiagnosticLogImmediate("xScal D3D11CreateDevice hook: entered");
     Load();
+    modules::TurnOnMagicUpdateJobs();
     const auto create = pluginCreateDevice ? pluginCreateDevice : originalCreateDevice;
     DiagnosticLogImmediate(pluginCreateDevice
         ? "xScal D3D11CreateDevice hook: dispatching to graphics provider"
@@ -613,6 +617,7 @@ HRESULT WINAPI CreateDeviceAndSwapChain(
     DiagnosticLogImmediate(
         "xScal D3D11CreateDeviceAndSwapChain hook: entered");
     Load();
+    modules::TurnOnMagicUpdateJobs();
     const auto create = pluginCreateDeviceAndSwapChain
         ? pluginCreateDeviceAndSwapChain : originalCreateDeviceAndSwapChain;
     DiagnosticLogImmediate(pluginCreateDeviceAndSwapChain
@@ -759,11 +764,13 @@ int __cdecl InitTermEAfterPlugins(int (__cdecl** first)(), int (__cdecl** last)(
         const ULONGLONG start = ::GetTickCount64();
         const DWORD result = ::WaitForSingleObject(pluginsLoadedEvent, kStartupWaitLimitMs);
         const unsigned long long waitedMs = ::GetTickCount64() - start;
-        if (result == WAIT_OBJECT_0)
+        if (result == WAIT_OBJECT_0) {
             DiagnosticLogFormatImmediate(
                 "xScal plugins: the game's main thread waited %llu ms for plugins before its static initializers",
                 waitedMs);
-        else
+            // After plugin load(), so a plugin's own match-make hook gets chained.
+            sync::InstallJoinedServerHook();
+        } else
             DiagnosticLogFormatImmediate(
                 "xScal plugins: the game's main thread stopped waiting after %llu ms; "
                 "plugins that are still loading write into the game late",
@@ -1010,6 +1017,179 @@ void LogSignatureRejection(
     }
 }
 
+constexpr std::size_t kMaximumFileListSize = 64 * 1024;
+
+// Removes the next line from text and returns it without spaces around it.
+std::string_view TakeLine(std::string_view& text) noexcept {
+    const auto end = text.find('\n');
+    std::string_view line = text.substr(0, end);
+    text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+    while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+        line.remove_prefix(1);
+    while (!line.empty() &&
+           (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+        line.remove_suffix(1);
+    return line;
+}
+
+// Empty when text is empty or not valid UTF-8.
+std::wstring WideFromUtf8(std::string_view text) {
+    const int size = static_cast<int>(text.size());
+    const int length = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0);
+    if (length <= 0) return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    (void)::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, wide.data(), length);
+    return wide;
+}
+
+std::string Utf8FromWide(std::wstring_view text) {
+    const int size = static_cast<int>(text.size());
+    const int length = ::WideCharToMultiByte(CP_UTF8, 0, text.data(), size, nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string narrow(static_cast<std::size_t>(length), '\0');
+    (void)::WideCharToMultiByte(CP_UTF8, 0, text.data(), size, narrow.data(), length, nullptr, nullptr);
+    return narrow;
+}
+
+// DLL file names from loadorder.txt or disabled.txt in Data\XSCAL\Plugins, in
+// file order. Blank lines and lines starting with '#' are skipped. A missing
+// file returns an empty list.
+std::vector<std::wstring> ReadPluginFileNames(const char* listName, const wchar_t* listPath) {
+    std::vector<std::wstring> names;
+    platform::ExecutableRelativePath path;
+    if (!platform::ResolveExecutableRelativePath(listPath, path)) return names;
+    std::string contents;
+    if (!platform::ReadBoundedFile(path, kMaximumFileListSize, contents)) {
+        // The presence query only runs after a failed read: a missing file is
+        // normal, an unreadable one is logged.
+        if (platform::QueryFilePresence(path) == platform::FilePresence::Missing) return names;
+        DiagnosticLogFormatImmediate("xScal plugins: could not read %s", listName);
+        return names;
+    }
+    std::string_view text = contents;
+    // Notepad's "Unicode" encodings save UTF-16 with a byte order mark; read
+    // as UTF-8, every line would fail to convert.
+    if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) {
+        DiagnosticLogFormatImmediate(
+            "xScal plugins: %s is saved as UTF-16 and is ignored; save it as UTF-8", listName);
+        return names;
+    }
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+    while (!text.empty()) {
+        const std::string_view line = TakeLine(text);
+        if (line.empty() || line.front() == '#') continue;
+        std::wstring name = WideFromUtf8(line);
+        if (name.empty()) {
+            DiagnosticLogFormatImmediate(
+                "xScal plugins: %s line '%.*s' is not valid UTF-8",
+                listName, static_cast<int>(line.size()), line.data());
+            continue;
+        }
+        names.push_back(std::move(name));
+    }
+    return names;
+}
+
+constexpr const wchar_t* kDisabledListPath = L"Data\\XSCAL\\Plugins\\disabled.txt";
+
+// One row of the XSCAL PLUGINS menu: a loaded plugin, or one that disabled.txt kept
+// from loading.
+struct ListedPlugin {
+    std::wstring fileName;
+    std::string fileNameUtf8;
+    // Empty for a plugin that is turned off, because only its code knows the ID.
+    std::string id;
+    PluginInfo info;
+    std::span<const std::uint8_t> picture;
+    // Empty for a plugin that is turned off, so its track is not kept in memory.
+    std::span<const std::uint8_t> music;
+    // Holds the picture of a plugin that is turned off; its DLL is not kept open.
+    std::vector<std::uint8_t> pictureCopy;
+    std::uint64_t fileSize;
+    // Local time as "2026-12-22 19:10", or empty when the file could not be read.
+    std::string modified;
+    bool loaded;
+    // What the next game start does. listedPluginsLock protects it.
+    bool enabled;
+};
+
+// Filled by LoadModules; afterwards only ListedPlugin::enabled changes.
+std::deque<ListedPlugin> listedPlugins;
+std::vector<std::wstring> disabledFileNames;
+SRWLOCK listedPluginsLock = SRWLOCK_INIT;
+
+bool IsNameInList(const std::vector<std::wstring>& names, const wchar_t* fileName) noexcept {
+    return std::any_of(names.begin(), names.end(),
+        [&](const std::wstring& name) { return _wcsicmp(name.c_str(), fileName) == 0; });
+}
+
+void ReadFileDetails(const std::wstring& path, ListedPlugin& plugin) {
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file)) return;
+    plugin.fileSize = (std::uint64_t{file.nFileSizeHigh} << 32) | file.nFileSizeLow;
+    SYSTEMTIME utc{};
+    SYSTEMTIME local{};
+    if (!::FileTimeToSystemTime(&file.ftLastWriteTime, &utc) ||
+        !::SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) return;
+    char text[32]{};
+    (void)std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u",
+        unsigned{local.wYear}, unsigned{local.wMonth}, unsigned{local.wDay},
+        unsigned{local.wHour}, unsigned{local.wMinute});
+    plugin.modified = text;
+}
+
+// Plugins released before the info was required have none. They get the name
+// from the descriptor, or the file name when they are turned off.
+void AddLoadedPlugin(
+    const PluginModule& module, const std::wstring& path, const wchar_t* fileName) {
+    ListedPlugin plugin{};
+    ReadFileDetails(path, plugin);
+    plugin.fileName = fileName;
+    plugin.fileNameUtf8 = Utf8FromWide(plugin.fileName);
+    plugin.id = module.descriptor.id;
+    plugin.loaded = true;
+    plugin.enabled = true;
+    if (const char* problem = ReadPluginInfo(
+            module.library, plugin.info, plugin.picture, plugin.music)) {
+        plugin.info.name = json::IsValidUtf8(module.descriptor.name)
+            ? module.descriptor.name : plugin.fileNameUtf8;
+#if XSCAL_DEV_BUILD
+        DiagnosticLogFormatImmediate(
+            "xScal module '%s': %s; xscal-sign will not sign it", module.descriptor.id, problem);
+#else
+        (void)problem;
+#endif
+    }
+    listedPlugins.push_back(std::move(plugin));
+}
+
+void AddDisabledPlugin(const std::wstring& path, const wchar_t* fileName) {
+    // The Frame Generation module and an old copy of it in Plugins have the
+    // same file name and one line in disabled.txt.
+    if (std::any_of(listedPlugins.begin(), listedPlugins.end(), [&](const ListedPlugin& plugin) {
+            return _wcsicmp(plugin.fileName.c_str(), fileName) == 0;
+        })) return;
+    ListedPlugin plugin{};
+    ReadFileDetails(path, plugin);
+    plugin.fileName = fileName;
+    plugin.fileNameUtf8 = Utf8FromWide(plugin.fileName);
+    // A data file: neither DllMain nor any other code of the plugin runs.
+    if (const HMODULE library = ::LoadLibraryExW(path.c_str(), nullptr,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) {
+        std::span<const std::uint8_t> picture;
+        std::span<const std::uint8_t> music;
+        if (!ReadPluginInfo(library, plugin.info, picture, music))
+            plugin.pictureCopy.assign(picture.begin(), picture.end());
+        (void)::FreeLibrary(library);
+    }
+    if (plugin.info.name.empty())
+        plugin.info.name = plugin.fileNameUtf8.substr(0, plugin.fileNameUtf8.rfind('.'));
+    listedPlugins.push_back(std::move(plugin));
+    listedPlugins.back().picture = listedPlugins.back().pictureCopy;
+}
+
 void LoadModule(const std::wstring& path) {
     ReadOnlyFile dllFile{path.c_str()};
     if (!dllFile.IsOpen()) {
@@ -1053,6 +1233,17 @@ void LoadModule(const std::wstring& path) {
     }
 #endif
 
+    const wchar_t* pluginFileName = std::wcsrchr(path.c_str(), L'\\');
+    pluginFileName = pluginFileName != nullptr
+        ? pluginFileName + 1
+        : path.c_str();
+    if (IsNameInList(disabledFileNames, pluginFileName)) {
+        DiagnosticLogFormatImmediate(
+            "xScal plugin '%ls': turned off in disabled.txt", path.c_str());
+        AddDisabledPlugin(path, pluginFileName);
+        return;
+    }
+
     const HMODULE library = ::LoadLibraryExW(path.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     dllFile.Close();
@@ -1064,10 +1255,6 @@ void LoadModule(const std::wstring& path) {
         return;
     }
     const auto query = reinterpret_cast<XScalPluginQueryFn>(::GetProcAddress(library, "XScalPlugin_Query"));
-    const wchar_t* pluginFileName = std::wcsrchr(path.c_str(), L'\\');
-    pluginFileName = pluginFileName != nullptr
-        ? pluginFileName + 1
-        : path.c_str();
     // A plugin built for an older ABI fills only its shorter descriptor, so the
     // fields added later stay zero from this initialization.
     XScalPlugin descriptor{};
@@ -1157,6 +1344,7 @@ void LoadModule(const std::wstring& path) {
             pluginCreateDeviceAndSwapChain = descriptor.createDeviceAndSwapChain;
             graphicsPluginName = module.descriptor.name;
         }
+        AddLoadedPlugin(module, path, pluginFileName);
 #if XSCAL_DEV_BUILD
         DiagnosticLogFormatImmediate(
             "xScal module '%s' (%s): loaded without a signature (development build)",
@@ -1409,60 +1597,6 @@ bool SetPluginOption(
     return true;
 }
 
-constexpr std::size_t kMaximumLoadOrderSize = 64 * 1024;
-
-// DLL file names from Data\XSCAL\Plugins\loadorder.txt in file order. Blank
-// lines and lines starting with '#' are skipped. A missing file returns an
-// empty list, which keeps the alphabetical order.
-std::vector<std::wstring> ReadLoadOrder() {
-    std::vector<std::wstring> names;
-    platform::ExecutableRelativePath path;
-    if (!platform::ResolveExecutableRelativePath(
-            L"Data\\XSCAL\\Plugins\\loadorder.txt", path)) return names;
-    std::string contents;
-    if (!platform::ReadBoundedFile(path, kMaximumLoadOrderSize, contents)) {
-        // The presence query only runs after a failed read: a missing file is
-        // normal, an unreadable one is logged.
-        if (platform::QueryFilePresence(path) == platform::FilePresence::Missing) return names;
-        DiagnosticLogImmediate("xScal plugins: could not read loadorder.txt");
-        return names;
-    }
-    std::string_view text = contents;
-    // Notepad's "Unicode" encodings save UTF-16 with a byte order mark; read
-    // as UTF-8, every line would fail to convert.
-    if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) {
-        DiagnosticLogImmediate(
-            "xScal plugins: loadorder.txt is saved as UTF-16 and is ignored; save it as UTF-8");
-        return names;
-    }
-    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
-    while (!text.empty()) {
-        const auto end = text.find('\n');
-        std::string_view line = text.substr(0, end);
-        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-        while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
-            line.remove_prefix(1);
-        while (!line.empty() &&
-               (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
-            line.remove_suffix(1);
-        if (line.empty() || line.front() == '#') continue;
-        const int lineLength = static_cast<int>(line.size());
-        const int length = ::MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), lineLength, nullptr, 0);
-        if (length <= 0) {
-            DiagnosticLogFormatImmediate(
-                "xScal plugins: loadorder.txt line '%.*s' is not valid UTF-8",
-                lineLength, line.data());
-            continue;
-        }
-        std::wstring name(static_cast<std::size_t>(length), L'\0');
-        (void)::MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), lineLength, name.data(), length);
-        names.push_back(std::move(name));
-    }
-    return names;
-}
-
 BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
     ClearDiagnosticLog();
     address::v3::ApplyCachedRevocations();
@@ -1473,17 +1607,17 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
         inPluginCall = false;
         return TRUE;
     }
+    if (startupError)
+        DiagnosticLogFormatImmediate(
+            "xScal plugin startup: Windows error %lu", startupError);
+    DiagnosticLogFormatImmediate(
+        "xScal plugins: intercepted %u D3D11 creation imports", hookedImports);
     if (!hasCandidates) {
         inPluginCall = false;
         return TRUE;
     }
     HANDLE search = INVALID_HANDLE_VALUE;
     try {
-        if (startupError)
-            DiagnosticLogFormatImmediate(
-                "xScal plugin startup: Windows error %lu", startupError);
-        DiagnosticLogFormatImmediate(
-            "xScal plugins: intercepted %u D3D11 creation imports", hookedImports);
         if (pluginsLoadedEvent && !originalInitTermE)
             DiagnosticLogImmediate(
                 "xScal plugins: the game does not import _initterm_e; "
@@ -1491,6 +1625,7 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
         // The Frame Generation module loads first, so it is the graphics
         // provider and an old Fallout76_DLSSFrameGen.dll left in Plugins is
         // rejected as a duplicate module ID.
+        disabledFileNames = ReadPluginFileNames("disabled.txt", kDisabledListPath);
 #if XSCAL_DEV_BUILD
         // Framegen is signed too, so the dev build just leaves it out.
         DiagnosticLogImmediate(
@@ -1515,7 +1650,8 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
                 DiagnosticLogFormatImmediate(
                     "xScal plugin scan failed (%lu)", error);
         }
-        const std::vector<std::wstring> loadOrder = ReadLoadOrder();
+        const std::vector<std::wstring> loadOrder = ReadPluginFileNames(
+            "loadorder.txt", L"Data\\XSCAL\\Plugins\\loadorder.txt");
         if (!loadOrder.empty())
             DiagnosticLogFormatImmediate(
                 "xScal plugins: loadorder.txt lists %zu plugins", loadOrder.size());
@@ -1556,6 +1692,117 @@ BOOL CALLBACK LoadModules(PINIT_ONCE, PVOID, PVOID*) noexcept {
     return TRUE;
 }
 
+// Plugins.GetList(): {"plugins":[{"file","id","name","author","description",
+// "size","modified","hasPicture","loaded","enabled"}]}, loaded and turned off
+// plugins sorted by name.
+bool WritePluginList(uint32_t argumentCount, XScalScaleformValue& result) noexcept {
+    if (argumentCount != 0) return false;
+    thread_local std::string output;
+    try {
+        std::vector<const ListedPlugin*> sorted;
+        for (const auto& plugin : listedPlugins) sorted.push_back(&plugin);
+        std::sort(sorted.begin(), sorted.end(), [](const auto* left, const auto* right) {
+            const int order = _stricmp(left->info.name.c_str(), right->info.name.c_str());
+            return order != 0 ? order < 0 : left->fileName < right->fileName;
+        });
+        output = "{\"plugins\":[";
+        for (const auto* plugin : sorted) {
+            const std::size_t start = output.size();
+            const auto appendText = [&](const char* key, std::string_view text) {
+                output += key;
+                json::AppendString(text, output);
+            };
+            appendText(start == sizeof("{\"plugins\":[") - 1 ? "{\"file\":" : ",{\"file\":",
+                plugin->fileNameUtf8);
+            appendText(",\"id\":", json::IsValidUtf8(plugin->id) ? std::string_view{plugin->id} : std::string_view{});
+            appendText(",\"name\":", plugin->info.name);
+            appendText(",\"author\":", plugin->info.author);
+            appendText(",\"description\":", plugin->info.description);
+            output += ",\"size\":" + std::to_string(plugin->fileSize);
+            appendText(",\"modified\":", plugin->modified);
+            ::AcquireSRWLockShared(&listedPluginsLock);
+            const bool enabled = plugin->enabled;
+            ::ReleaseSRWLockShared(&listedPluginsLock);
+            output += plugin->picture.empty() ? ",\"hasPicture\":false" : ",\"hasPicture\":true";
+            output += plugin->loaded ? ",\"loaded\":true" : ",\"loaded\":false";
+            output += enabled ? ",\"enabled\":true}" : ",\"enabled\":false}";
+            if (output.size() + 2 > XSCAL_SCALEFORM_MAX_RESULT_STRING_BYTES) {
+                output.resize(start);
+                break;
+            }
+        }
+        output += "]}";
+    } catch (...) {
+        return false;
+    }
+    result.type = XSCAL_SCALEFORM_VALUE_STRING;
+    result.stringLength = static_cast<uint32_t>(output.size());
+    result.value.stringValue = output.c_str();
+    return true;
+}
+
+// Adds fileName to disabled.txt or removes it. Comments and the names of
+// plugins that are not installed stay in the file.
+bool WriteDisabledList(const ListedPlugin& plugin, bool enabled) {
+    platform::ExecutableRelativePath path;
+    if (!platform::ResolveExecutableRelativePath(kDisabledListPath, path)) return false;
+    std::string contents;
+    if (!platform::ReadBoundedFile(path, kMaximumFileListSize, contents) &&
+        platform::QueryFilePresence(path) != platform::FilePresence::Missing) return false;
+    std::string_view text = contents;
+    // Appending UTF-8 to a UTF-16 file would make it unreadable.
+    if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF")) return false;
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+    std::string updated;
+    while (!text.empty()) {
+        const std::string_view line = TakeLine(text);
+        if (!line.empty() && line.front() != '#' &&
+            _wcsicmp(WideFromUtf8(line).c_str(), plugin.fileName.c_str()) == 0) continue;
+        updated.append(line);
+        updated += "\r\n";
+    }
+    if (!enabled) {
+        updated += plugin.fileNameUtf8;
+        updated += "\r\n";
+    }
+    return platform::WriteFileAtomically(path, updated);
+}
+
+// Plugins.SetEnabled(file, enabled): true when disabled.txt was written. Loaded
+// plugins hook the game and stay loaded, so the change applies at the next
+// game start.
+bool SetPluginEnabled(
+    const XScalScaleformValue* arguments,
+    uint32_t argumentCount,
+    XScalScaleformValue& result) noexcept {
+    if (argumentCount != 2 ||
+        arguments[0].type != XSCAL_SCALEFORM_VALUE_STRING ||
+        arguments[1].type != XSCAL_SCALEFORM_VALUE_BOOLEAN) {
+        return false;
+    }
+    const std::string_view fileName{arguments[0].value.stringValue, arguments[0].stringLength};
+    const bool enabled = arguments[1].value.booleanValue != 0;
+    bool saved = false;
+    const auto plugin = std::find_if(listedPlugins.begin(), listedPlugins.end(),
+        [&](const ListedPlugin& listed) { return listed.fileNameUtf8 == fileName; });
+    if (plugin != listedPlugins.end()) {
+        ::AcquireSRWLockExclusive(&listedPluginsLock);
+        try {
+            saved = WriteDisabledList(*plugin, enabled);
+        } catch (...) {
+        }
+        if (saved) plugin->enabled = enabled;
+        ::ReleaseSRWLockExclusive(&listedPluginsLock);
+        DiagnosticLogFormatImmediate(
+            saved ? "xScal plugins: '%s' will be %s at the next game start"
+                  : "xScal plugins: could not write disabled.txt; '%s' was not %s",
+            plugin->fileNameUtf8.c_str(), enabled ? "turned on" : "turned off");
+    }
+    result.type = XSCAL_SCALEFORM_VALUE_BOOLEAN;
+    result.value.booleanValue = saved ? 1 : 0;
+    return true;
+}
+
 // Releases a main thread held in InitTermEAfterPlugins on every return
 // path of LoadModules.
 BOOL CALLBACK LoadModulesOnce(PINIT_ONCE initOnce, PVOID parameter, PVOID* context) noexcept {
@@ -1588,7 +1835,8 @@ void InstallCreationHooks(HMODULE executable, bool (*initialize)() noexcept) noe
 #if !XSCAL_DEV_BUILD
     if (!hasCandidates) hasCandidates = modules::framegen::PackExists();
 #endif
-    if (!hasCandidates) return;
+    // if (!hasCandidates) return;
+    // The perf panel draws through these hooks, plugins or not.
     HMODULE pinned{};
     if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                               reinterpret_cast<LPCWSTR>(&InstallCreationHooks), &pinned)) {
@@ -1661,6 +1909,10 @@ bool DispatchScaleform(
     Load();
     if (name == "xsGetPluginOptions")
         return WritePluginOptions(arguments, argumentCount, result);
+    if (name == "Plugins.GetList")
+        return WritePluginList(argumentCount, result);
+    if (name == "Plugins.SetEnabled")
+        return SetPluginEnabled(arguments, argumentCount, result);
     if (name == "xsSetPluginOption")
         return SetPluginOption(arguments, argumentCount, result);
     for (const auto& module : modules) {
@@ -1736,6 +1988,22 @@ FARPROC FindModuleExport(std::string_view moduleId, const char* name) noexcept {
             return ::GetProcAddress(module.library, name);
     }
     return nullptr;
+}
+
+std::span<const std::uint8_t> PluginPicture(std::string_view fileName) noexcept {
+    Load();
+    for (const auto& plugin : listedPlugins) {
+        if (plugin.fileNameUtf8 == fileName) return plugin.picture;
+    }
+    return {};
+}
+
+std::span<const std::uint8_t> PluginMusic(std::string_view fileName) noexcept {
+    Load();
+    for (const auto& plugin : listedPlugins) {
+        if (plugin.fileNameUtf8 == fileName) return plugin.music;
+    }
+    return {};
 }
 
 std::size_t ModuleCount() noexcept {

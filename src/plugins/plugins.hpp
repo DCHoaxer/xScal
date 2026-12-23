@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -62,6 +63,11 @@ void Load() noexcept;
     std::string_view moduleId, std::string_view optionId, double value) noexcept;
 // An export of the active module whose ID is moduleId, or null.
 [[nodiscard]] FARPROC FindModuleExport(std::string_view moduleId, const char* name) noexcept;
+// PNG file of a plugin from Plugins.GetList, named by its "file" value. Empty
+// when it has none. The bytes stay valid until process exit.
+[[nodiscard]] std::span<const std::uint8_t> PluginPicture(std::string_view fileName) noexcept;
+// The .xwm file or game track name (see FindGameTrack) of a loaded plugin, found the same way.
+[[nodiscard]] std::span<const std::uint8_t> PluginMusic(std::string_view fileName) noexcept;
 [[nodiscard]] bool DispatchScaleform(
     std::string_view name,
     const XScalScaleformValue* arguments,

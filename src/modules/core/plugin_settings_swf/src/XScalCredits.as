@@ -70,7 +70,7 @@ package
       private static const LOGO_GAP:Number = 24;
 
       [Embed(source="../assets/xscal_logo.png")]
-      private static const LogoImage:Class;
+      public static const LogoImage:Class;
 
       // One picture per Fallout game, in release order, shown beside the lines on the left, then the
       // right, then the left again. The PNGs are 180x240 crops with ragged feathered edges, in

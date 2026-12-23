@@ -391,6 +391,113 @@ constexpr std::array kArchiveStreamFields{
         FieldKind::RequiredConstant),
 };
 
+constexpr std::array kTextureStreamFields{
+    Field(
+        XSCAL_ADDRESS_TEXTURE_STREAM_VTABLE,
+        offsetof(config::TextureStreamProfile, streamVtable),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_TEXTURE_STREAM_INFLATE,
+        offsetof(config::TextureStreamProfile, inflate),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_SHADER_RESOURCE_MANAGER_VTABLE,
+        offsetof(config::TextureStreamProfile, managerVtable),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_SHADER_RESOURCE_MANAGER_UPLOAD,
+        offsetof(config::TextureStreamProfile, upload),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_SHADER_RESOURCE_MANAGER_UPLOAD_SLICE,
+        offsetof(config::TextureStreamProfile, uploadSlice),
+        FieldKind::RequiredRva),
+};
+
+// Plugins can use some of these records too.
+constexpr std::array kLoadingScreenFields{
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_LOAD_ACTIVE,
+        offsetof(config::LoadingScreenProfile, loadActive),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_LOAD_ACTIVE_SET,
+        offsetof(config::LoadingScreenProfile, loadActiveSet),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_FADE_IN_SECONDS,
+        offsetof(config::LoadingScreenProfile, fadeInSeconds),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_FADE_IN_SECONDS_READ,
+        offsetof(config::LoadingScreenProfile, fadeInSecondsRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_FADE_SECONDS,
+        offsetof(config::LoadingScreenProfile, fadeSeconds),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_FADE_SECONDS_READ,
+        offsetof(config::LoadingScreenProfile, fadeSecondsRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_MANAGER,
+        offsetof(config::LoadingScreenProfile, manager),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_MANAGER_READ,
+        offsetof(config::LoadingScreenProfile, managerRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_MODE_CHECK,
+        offsetof(config::LoadingScreenProfile, modeCheck),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_IN_FLIGHT_READ,
+        offsetof(config::LoadingScreenProfile, inFlightRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_PENDING_READ,
+        offsetof(config::LoadingScreenProfile, pendingRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_THREAD_READ,
+        offsetof(config::LoadingScreenProfile, threadRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_IO_THREAD_ID_CHECK,
+        offsetof(config::LoadingScreenProfile, threadIdCheck),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_WAIT_CALLBACK_READ,
+        offsetof(config::LoadingScreenProfile, callbackRead),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_WAIT_CALLBACK_CALL,
+        offsetof(config::LoadingScreenProfile, callbackCall),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_WAIT_DRAIN_CALL,
+        offsetof(config::LoadingScreenProfile, drainCall),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_DRAIN,
+        offsetof(config::LoadingScreenProfile, drain),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_STOCK_CALLBACK,
+        offsetof(config::LoadingScreenProfile, gameCallback),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_STOCK_CALLBACK_LOAD,
+        offsetof(config::LoadingScreenProfile, gameCallbackLoad),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_FAST_LOAD_STOCK_CALLBACK_STORE,
+        offsetof(config::LoadingScreenProfile, gameCallbackStore),
+        FieldKind::RequiredRva),
+};
+
 void ReadArchiveStreamProfile(
     const XScalAddressLibraryV1& addresses,
     config::ArchiveStreamProfile& archiveStream) noexcept {
@@ -1255,6 +1362,18 @@ constexpr std::array kProtoSyncFields{
         FieldKind::RequiredConstant),
 };
 
+// These are in the core ID range.
+constexpr std::array kMatchMakeFields{
+    Field(
+        XSCAL_ADDRESS_BROWSER_HISTORY_MATCH_MAKE_SUCCESS_SLOT,
+        offsetof(config::MatchMakeProfile, successSlot),
+        FieldKind::RequiredRva),
+    Field(
+        XSCAL_ADDRESS_BROWSER_HISTORY_MATCH_MAKE_SUCCESS_DO_CALL,
+        offsetof(config::MatchMakeProfile, successDoCall),
+        FieldKind::RequiredRva),
+};
+
 void ReadPipBoyInventoryProfile(
     const XScalAddressLibraryV1& addresses,
     config::NativePipBoyInventoryProfile& inventory) noexcept {
@@ -1354,6 +1473,9 @@ bool ReadTargetProfile(
             result.scePadBluetoothFlagOffset)) {
         result.scePadBluetoothFlagOffset = 0;
     }
+    if (!ReadRva(addresses, XSCAL_ADDRESS_JOBIFY_MAGIC_UPDATE_SETTING, result.magicUpdateSettingOffset)) {
+        result.magicUpdateSettingOffset = 0;
+    }
 
     ReadStatsEffectsProfile(addresses, result.dataManager.pipBoyStatsEffects);
     ReadEnemyMeterProfile(addresses, result.dataManager.enemyMeter);
@@ -1369,7 +1491,10 @@ bool ReadTargetProfile(
     ReadItemClassProfile(addresses, result.dataManager.itemClass);
     ReadPipBoyCollectionsProfile(addresses, result.dataManager.pipBoyCollections);
     ReadArchiveStreamProfile(addresses, result.archiveStream);
+    ReadProfileFields(addresses, kTextureStreamFields, result.textureStream);
+    ReadProfileFields(addresses, kLoadingScreenFields, result.loadingScreen);
     ReadProfileFields(addresses, kProtoSyncFields, result.protoSync);
+    ReadProfileFields(addresses, kMatchMakeFields, result.matchMake);
 
     std::size_t statsEffectsEnabled{};
     result.pipBoyStatsEffectsEnabled =

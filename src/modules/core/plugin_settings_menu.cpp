@@ -1,17 +1,24 @@
 #include "modules/core/plugin_settings_menu.hpp"
 
 #include "api/scaleform_movie_interface.hpp"
-#include "modules/core/credits_music.hpp"
 #include "modules/core/embedded_swf.hpp"
 #include "modules/core/game_language.hpp"
+#include "modules/core/menu_music.hpp"
+#include "modules/core/plugin_picture.hpp"
+#include "plugins/plugins.hpp"
 #include "xscal/movie.hpp"
 #include "xscal_credits_text.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace sf::modules {
 namespace {
@@ -30,74 +37,47 @@ constexpr std::uint32_t kRetryFrames = 30;
 constexpr std::uint32_t kMaxLoadAttempts = 5;
 constexpr std::uint32_t kOwnerWaitFrames = 600;
 constexpr std::uint32_t kAttachAttempts = 10;
+// 8192 writeInt calls.
+constexpr std::size_t kPictureBytesPerFrame = 32 * 1024;
 
+// True for the credits as well.
 std::atomic<bool> pluginWindowOpen{false};
-std::atomic<bool> creditsOpen{false};
 
-// mainmenu.swf is a separate movie below seventysixmenu.swf, so the SWF cannot reach its news panel,
-// which would show through the option list, or the rest of Menu_mc, which would show under the
-// credits.
-class NewsPanelPatch final : public xscal::MoviePatch {
+// mainmenu.swf is a separate movie below seventysixmenu.swf, so the SWF cannot hide it. Its Menu_mc
+// (news panel, version text) is hidden while the plugin window or the credits are open.
+class MenuBelowPatch final : public xscal::MoviePatch {
 public:
-    NewsPanelPatch() : MoviePatch("mainmenu.swf", wantFrames) {}
+    MenuBelowPatch() : MoviePatch("mainmenu.swf", wantFrames) {}
 
     void onUnload(xscal::Movie&) override {
-        hidden_ = Hidden::none;
+        hidden_ = false;
     }
 
     void onFrame(xscal::Movie& movie) override {
-        Hidden wanted = Hidden::none;
-        if (creditsOpen.load(std::memory_order_relaxed)) {
-            wanted = Hidden::wholeMenu;
-        } else if (pluginWindowOpen.load(std::memory_order_relaxed)) {
-            wanted = Hidden::newsPanel;
-        }
+        const bool wanted = pluginWindowOpen.load(std::memory_order_relaxed);
         if (wanted == hidden_) {
             return;
         }
-        if (hidden_ != Hidden::none) {
-            xscal::Value shown = find(movie, hidden_);
-            if (!shown.isObject()) {
-                return;
-            }
-            (void)shown.set("visible", wasVisible_);
-            hidden_ = Hidden::none;
-        }
-        if (wanted == Hidden::none) {
+        xscal::Value menu = movie.get("root1.Menu_mc");
+        if (!menu.isObject()) {
             return;
         }
-        xscal::Value target = find(movie, wanted);
-        if (!target.isObject()) {
+        if (!wanted) {
+            (void)menu.set("visible", wasVisible_);
+            hidden_ = false;
             return;
         }
         wasVisible_ = false;
-        (void)target.get("visible").read(wasVisible_);
-        if (target.set("visible", false)) {
-            hidden_ = wanted;
-        }
+        (void)menu.get("visible").read(wasVisible_);
+        hidden_ = menu.set("visible", false);
     }
 
 private:
-    // The settings window covers the option area only, so it hides the news panel. The credits show
-    // alone over the menu video, so they hide all of Menu_mc.
-    enum class Hidden {
-        none,
-        newsPanel,
-        wholeMenu,
-    };
-
-    static xscal::Value find(xscal::Movie& movie, Hidden which) {
-        if (which == Hidden::newsPanel) {
-            return movie.get("root1.Menu_mc").call("getChildByName", static_cast<const char*>("MOTD_mc"));
-        }
-        return movie.get("root1.Menu_mc");
-    }
-
-    Hidden hidden_{Hidden::none};
+    bool hidden_{};
     bool wasVisible_{};
 };
 
-NewsPanelPatch newsPanelPatch;
+MenuBelowPatch menuBelowPatch;
 
 // One seventysixmenu.swf movie at a time. All members are used only from that movie's callbacks.
 class MainMenuPatch final : public xscal::MoviePatch {
@@ -114,11 +94,11 @@ public:
             return;
         }
         movie.drop(loaderRef_);
+        movie.drop(pictureBytesRef_);
         clearLoad();
         movieIdentity_ = 0;
         pluginWindowOpen.store(false, std::memory_order_relaxed);
-        creditsOpen.store(false, std::memory_order_relaxed);
-        SetCreditsMusicPlaying(false);
+        SetMenuMusic(false, {});
     }
 
     void onFrame(xscal::Movie& movie) override {
@@ -149,11 +129,14 @@ public:
         pluginWindowOpen.store(windowOpen, std::memory_order_relaxed);
         bool creditsShown = false;
         (void)content.get("isCreditsOpen").read(creditsShown);
-        creditsOpen.store(creditsShown, std::memory_order_relaxed);
-        SetCreditsMusicPlaying(creditsShown);
+        const xscal::Value musicPlugin = content.get("musicPlugin");
+        std::string_view musicFile;
+        (void)musicPlugin.read(musicFile);
+        SetMenuMusic(creditsShown, musicFile);
         setLanguage(content);
         setCreditsText(content);
         attachCodeObject(movie);
+        sendPicture(movie, content);
     }
 
 private:
@@ -167,6 +150,65 @@ private:
         attachAttempts_ = 0;
         framesUntilRetry_ = 0;
         framesWaitingForOwner_ = 0;
+        clearPicture();
+    }
+
+    void clearPicture() {
+        pictureFile_.clear();
+        pictureJob_.reset();
+        pictureBytesRef_ = {};
+        pictureOffset_ = 0;
+    }
+
+    // Answers the SWF's wantedPicture with showPicture(file, bytes), or with null bytes when there
+    // is no picture. A picture is about 230 KB and takes one call into the movie per four bytes, so
+    // it is written over several frames.
+    void sendPicture(xscal::Movie& movie, xscal::Value& content) {
+        if (!pictureJob_) {
+            const xscal::Value wanted = content.get("wantedPicture");
+            std::string_view file;
+            if (!wanted.read(file) || file.empty()) {
+                return;
+            }
+            pictureFile_ = file;
+            pictureJob_ = StartPictureConversion(plugins::PluginPicture(pictureFile_));
+            if (!pictureJob_) {
+                finishPicture(movie, content, false);
+            }
+            return;
+        }
+        if (!pictureJob_->done.load(std::memory_order_acquire)) {
+            return;
+        }
+        const std::vector<unsigned char>& swf = pictureJob_->swf;
+        if (swf.empty()) {
+            finishPicture(movie, content, false);
+            return;
+        }
+        if (!pictureBytesRef_) {
+            pictureBytesRef_ = movie.retain(movie.create("flash.utils.ByteArray"));
+        }
+        const xscal::Value bytes = movie.load(pictureBytesRef_);
+        const std::size_t size = (std::min)(kPictureBytesPerFrame, swf.size() - pictureOffset_);
+        if (!bytes.isObject() ||
+            !AppendBytes(bytes, std::span{swf}.subspan(pictureOffset_, size))) {
+            finishPicture(movie, content, false);
+            return;
+        }
+        pictureOffset_ += size;
+        if (pictureOffset_ == swf.size()) {
+            finishPicture(movie, content, bytes.set("position", 0));
+        }
+    }
+
+    void finishPicture(xscal::Movie& movie, xscal::Value& content, bool written) {
+        if (written) {
+            (void)content.call("showPicture", pictureFile_.c_str(), movie.load(pictureBytesRef_));
+        } else {
+            (void)content.call("showPicture", pictureFile_.c_str(), nullptr);
+        }
+        movie.drop(pictureBytesRef_);
+        clearPicture();
     }
 
     bool startLoad(xscal::Movie& movie) {
@@ -222,6 +264,11 @@ private:
     std::uint32_t attachAttempts_{};
     std::uint32_t framesUntilRetry_{};
     std::uint32_t framesWaitingForOwner_{};
+    // The picture being sent to the SWF, one at a time.
+    std::string pictureFile_;
+    std::shared_ptr<PictureConversion> pictureJob_;
+    xscal::Ref pictureBytesRef_;
+    std::size_t pictureOffset_{};
 };
 
 MainMenuPatch mainMenuPatch;
@@ -230,7 +277,7 @@ MainMenuPatch mainMenuPatch;
 
 void InstallPluginSettingsMenu() noexcept {
     (void)mainMenuPatch.install(movieapi::Interface());
-    (void)newsPanelPatch.install(movieapi::Interface());
+    (void)menuBelowPatch.install(movieapi::Interface());
 }
 
 }  // namespace sf::modules

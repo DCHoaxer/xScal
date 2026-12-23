@@ -5,6 +5,7 @@ package
    import flash.display.DisplayObject;
    import flash.display.Sprite;
    import flash.events.Event;
+   import flash.utils.ByteArray;
    import flash.events.FocusEvent;
    import flash.text.TextField;
    import flash.text.TextFieldType;
@@ -32,6 +33,8 @@ package
 
       private var window:PluginSettingsWindow;
 
+      private var windowBackground:SeasonBackground = new SeasonBackground();
+
       private var credits:XScalCredits;
 
       // The open window or credits, null when neither is open.
@@ -43,7 +46,7 @@ package
       private var creditsKeyHeld:Boolean = true;
 
       // Children of root1 that the credits hid, shown again when they close.
-      private var hiddenByCredits:Array = [];
+      private var hiddenByLayer:Array = [];
 
       // The active component while the game's Back runs: Back activates the previous component in its
       // history, and this one keeps the main list out of that step.
@@ -71,6 +74,12 @@ package
 
       private var hintsAdded:Array = [];
 
+      private var acceptHint:* = null;
+
+      private var stepHint:* = null;
+
+      private var moveHint:* = null;
+
       public function PluginSettings()
       {
          super();
@@ -79,6 +88,7 @@ package
          this.backstop.addEventListener(FocusEvent.FOCUS_IN,this.onBackstopFocused);
          this.addChild(this.backstop);
          this.window = new PluginSettingsWindow();
+         this.window.writeEnabled = this.writeEnabled;
          this.window.readPlugins = this.readPlugins;
          this.window.writeOption = this.writeOption;
          this.window.onEscape = this.onEscapePressed;
@@ -122,17 +132,66 @@ package
          this.mainMenu.setCreditsHintText(Texts.get("credits_hint"));
       }
 
+      // File name of the plugin whose settings were entered, or "". The core module plays its music.
+      public function get musicPlugin() : String
+      {
+         return this.window.musicPlugin;
+      }
+
+      // File name of the plugin whose picture the window needs, or "". The core module reads it every
+      // frame and answers with showPicture.
+      public function get wantedPicture() : String
+      {
+         return this.window.wantedPicture;
+      }
+
+      // bytes is null when the plugin has no picture or it could not be decoded.
+      public function showPicture(file:String, bytes:ByteArray) : void
+      {
+         this.window.addPicture(file,bytes);
+      }
+
+      // The options come from a second call, so long texts and many options do not share one result,
+      // which holds at most 40 KiB.
       private function readPlugins() : Array
+      {
+         var plugins:Array = this.readPluginArray("Plugins.GetList");
+         var optionsById:Object = {};
+         for each(var source:Object in this.readPluginArray("xsGetPluginOptions",2))
+         {
+            optionsById[source.id] = source.options;
+         }
+         for each(var plugin:Object in plugins)
+         {
+            plugin.options = plugin.id != "" && optionsById[plugin.id] is Array ? optionsById[plugin.id] : [];
+         }
+         return plugins;
+      }
+
+      private function readPluginArray(... callArguments) : Array
       {
          try
          {
-            var decoded:* = decodeJson.decode(String(this.__SFCodeObj.call("xsGetPluginOptions",2)),false);
+            var answer:* = callArguments.length > 1 ? this.__SFCodeObj.call(callArguments[0],callArguments[1]) : this.__SFCodeObj.call(callArguments[0]);
+            var decoded:* = decodeJson.decode(String(answer),false);
             return decoded != null && decoded.plugins is Array ? decoded.plugins as Array : [];
          }
          catch(failure:Error)
          {
          }
          return [];
+      }
+
+      private function writeEnabled(file:String, enabled:Boolean) : Boolean
+      {
+         try
+         {
+            return this.__SFCodeObj.call("Plugins.SetEnabled",file,enabled) === true;
+         }
+         catch(failure:Error)
+         {
+         }
+         return false;
       }
 
       private function writeOption(pluginId:String, optionId:String, value:*) : Boolean
@@ -163,9 +222,11 @@ package
             }
          }
          this.readCreditsKey();
-         if(this.layer === this.credits)
+         // Every frame, because the game shows the main list again when it updates its data.
+         if(this.layer != null)
          {
-            this.hideMenuForCredits();
+            this.hideMenuBehindLayer();
+            this.updateWindowHints();
          }
          if(this.closePending)
          {
@@ -244,11 +305,14 @@ package
             this.root1.changeActiveComponent(opened);
             // The main list stays visible behind a component it does not know.
             this.root1.MainList.visible = false;
-            if(opened === this.credits)
+            this.hideMenuBehindLayer();
+            if(opened === this.window)
             {
-               this.hideMenuForCredits();
+               // At the bottom of root1, so the game's button hints stay above it.
+               this.root1.addChildAt(this.windowBackground,0);
+               this.windowBackground.open();
             }
-            this.showBackHint();
+            this.showButtonHints();
          }
          catch(failure:Error)
          {
@@ -328,7 +392,7 @@ package
 
       // The credits show alone over the menu background. Runs every frame while they are open, because
       // the game shows some of these objects again on its own updates.
-      private function hideMenuForCredits() : void
+      private function hideMenuBehindLayer() : void
       {
          try
          {
@@ -342,12 +406,12 @@ package
             for(var i:int = 0; i < count; i++)
             {
                var child:DisplayObject = this.root1.getChildAt(i);
-               if(child === own || child === hintBar || !child.visible)
+               if(child === own || child === hintBar || child === this.windowBackground || !child.visible)
                {
                   continue;
                }
                child.visible = false;
-               this.hiddenByCredits.push(child);
+               this.hiddenByLayer.push(child);
             }
          }
          catch(failure:Error)
@@ -355,15 +419,15 @@ package
          }
       }
 
-      // Shows every object the credits hid. The game's change back to the main list sets that list's
+      // Shows every object the window or the credits hid. The game's change back to the main list sets that list's
       // visibility itself.
-      private function showMenuAfterCredits() : void
+      private function showMenuBehindLayer() : void
       {
-         for each(var child:DisplayObject in this.hiddenByCredits)
+         for each(var child:DisplayObject in this.hiddenByLayer)
          {
             child.visible = true;
          }
-         this.hiddenByCredits = [];
+         this.hiddenByLayer = [];
       }
 
       // The game's Back made the backstop active. The window is shown again inside that call, so no
@@ -404,7 +468,7 @@ package
          this.layer.visible = true;
          this.root1.changeActiveComponent(this.layer);
          this.root1.MainList.visible = false;
-         this.showBackHint();
+         this.showButtonHints();
       }
 
       private function onEscapePressed() : void
@@ -472,9 +536,11 @@ package
          this.closePending = false;
          this.backPending = false;
          this.backstop.visible = false;
-         if(hidden === this.credits)
+         this.showMenuBehindLayer();
+         if(this.windowBackground.parent != null)
          {
-            this.showMenuAfterCredits();
+            this.windowBackground.close();
+            this.windowBackground.parent.removeChild(this.windowBackground);
          }
          if(hidden != null)
          {
@@ -485,7 +551,7 @@ package
 
       // The game's own hint bar, with the game's button texts and key glyphs. The credits get only Back,
       // like the game's credits.
-      private function showBackHint() : void
+      private function showButtonHints() : void
       {
          try
          {
@@ -496,15 +562,40 @@ package
                this.layer["AddButtonHintData"](new hintClass("$BACK","Tab","PSN_B","Xenon_B",1,this.onBackHintClicked));
                if(this.layer === this.window)
                {
-                  this.layer["AddButtonHintData"](new hintClass("$ACCEPT","Enter","PSN_A","Xenon_A",1,this.window.acceptSelection));
+                  this.acceptHint = new hintClass("$ACCEPT","Enter","PSN_A","Xenon_A",1,this.window.acceptSelection);
+                  this.stepHint = new hintClass("","LEFT,RIGHT","_DPad_LR","_DPad_LR",1,null);
+                  this.moveHint = new hintClass("","UP,DOWN","_DPad_UD","_DPad_UD",1,null);
+                  this.layer["AddButtonHintData"](this.acceptHint);
+                  this.layer["AddButtonHintData"](this.stepHint);
+                  this.layer["AddButtonHintData"](this.moveHint);
                }
                this.hintsAdded.push(this.layer);
             }
+            this.updateWindowHints();
             this.layer["connectButtonBar"]();
          }
          catch(failure:Error)
          {
          }
+      }
+
+      // Every frame while the window is open. The hints redraw only when a value differs.
+      private function updateWindowHints() : void
+      {
+         if(this.layer !== this.window || this.moveHint == null)
+         {
+            return;
+         }
+         var accept:String = this.window.acceptHint;
+         if(accept != "")
+         {
+            this.acceptHint.ButtonText = Texts.get(accept);
+         }
+         this.acceptHint.ButtonVisible = accept != "";
+         this.stepHint.ButtonText = Texts.get("hint_change");
+         this.stepHint.ButtonVisible = this.window.canStep;
+         this.moveHint.ButtonText = Texts.get("hint_select");
+         this.moveHint.ButtonVisible = this.window.canMove;
       }
 
       private function onBackHintClicked() : void

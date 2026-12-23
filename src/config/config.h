@@ -14,7 +14,7 @@ struct XScalVersion final {
     std::uint8_t patch;
 };
 
-inline constexpr XScalVersion kXScalVersion{0, 6, 42};
+inline constexpr XScalVersion kXScalVersion{0, 6, 45};
 
 inline constexpr std::size_t kMaximumScaleformComponentPaths = 16;
 inline constexpr std::size_t kMaximumScaleformComponentPathLength = 255;

@@ -56,6 +56,7 @@ set(XSCAL_CORE_SOURCES
     src/address/address_library.cpp
     src/address/address_library_v3.cpp
     src/archive/archive_stream_hook.cpp
+    src/archive/texture_stream_hook.cpp
     src/common/json.cpp
     src/api/json_interface.cpp
     src/api/mod_storage.cpp
@@ -94,6 +95,7 @@ set(XSCAL_CORE_SOURCES
     src/platform/win32_file.cpp
     src/plugins/plugins.cpp
     src/modules/framegen/framegen_pack.cpp
+    src/plugins/plugin_info.cpp
     src/plugins/plugin_signature.cpp
     src/hook/movie_root_hook.cpp
     src/hook/movie_root_router.cpp
@@ -104,17 +106,21 @@ set(XSCAL_CORE_SOURCES
     src/modules/core/ba2_mod_list.cpp
     src/modules/core/ba2_mod_switch.cpp
     src/modules/core/core_module.cpp
-    src/modules/core/credits_music.cpp
     src/modules/core/embedded_swf.cpp
     src/modules/core/frame_timing.cpp
     src/modules/core/game_font.cpp
     src/modules/core/game_language.cpp
     src/modules/core/hud_mod_reload.cpp
+    src/modules/core/loading_screen.cpp
     src/modules/core/logo_animation.cpp
+    src/modules/core/magic_update_jobs.cpp
     src/modules/core/memory_counters.cpp
+    src/modules/core/menu_music.cpp
+    src/modules/core/music_location.cpp
     src/modules/core/perf_panel.cpp
     src/modules/core/perf_panel_blend.cpp
     src/modules/core/perf_panel_paint.cpp
+    src/modules/core/plugin_picture.cpp
     src/modules/core/plugin_settings_menu.cpp
     src/modules/xscal_priority/xscal_priority.cpp
     src/platform/windows_memory.cpp
@@ -123,6 +129,7 @@ set(XSCAL_CORE_SOURCES
     src/sync/proto_sync_interface.cpp
     src/sync/steam_lobby.cpp
     src/sync/world_players.cpp
+    src/sync/joined_server.cpp
     src/scaleform/value.cpp
     src/scaleform/bridge_attachment.cpp
     src/scaleform/native_handler.cpp
@@ -268,7 +275,8 @@ target_link_libraries(dxgi PRIVATE
     crypt32
     comctl32
     shell32
-    ole32)
+    ole32
+    windowscodecs)
 target_compile_options(dxgi PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:/EHsc;/GR->
     $<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:/Gy;/Gw>)

@@ -11,15 +11,19 @@
 #include "api/scaleform_callbacks.hpp"
 #include "api/scaleform_movie_interface.hpp"
 #include "archive/archive_stream_hook.hpp"
+#include "archive/texture_stream_hook.hpp"
 #include "chat/chat_interface.hpp"
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
 #include "modules/core/hud_mod_reload.hpp"
+#include "modules/core/loading_screen.hpp"
 #include "modules/core/logo_animation.hpp"
 #include "modules/core/perf_panel.hpp"
+#include "modules/core/magic_update_jobs.hpp"
 #include "modules/core/plugin_settings_menu.hpp"
 #include "plugins/plugins.hpp"
 #include "datamanager/server_info.hpp"
+#include "sync/joined_server.hpp"
 #include "sync/proto_sync.hpp"
 
 #include <algorithm>
@@ -883,6 +887,7 @@ VtableHookStatus Runtime::Initialize(
         moduleBase);
     // Server.* reads the same world records as protoSync, on any platform.
     datamanager::ConfigureServerInfo(profile.protoSync, moduleBase);
+    sync::ConfigureJoinedServerHook(profile.matchMake, moduleBase);
 
     callbackRouter_.SetTargetKind(profile.kind);
     const auto bridgeStatus = controller_.Install(
@@ -931,6 +936,8 @@ VtableHookStatus Runtime::Initialize(
             ProviderState{"Collections", pipBoyProviders_.collections.IsActive()},
         });
         (void)archive::InstallArchiveStreamHook(profile.archiveStream, moduleBase);
+        (void)archive::InstallTextureStreamHook(profile.textureStream, moduleBase);
+        modules::StartLoadingScreenChanges(profile.loadingScreen, moduleBase);
         DiagnosticLogFormat(
             "xScal Modules: {xScalPriority: %s}",
             config::GetRuntimeConfig().xscalPriority.enabled
@@ -1098,6 +1105,8 @@ VtableHookStatus InitializeCurrentProcess(
         plugins::SetTargetKind(profile.kind);
         plugins::SetScaleformMovieInterface(
             movieapi::Interface(), movieapi::InterfaceV1());
+        modules::SetMagicUpdateSetting(
+            profile.magicUpdateSettingOffset != 0 ? base + profile.magicUpdateSettingOffset : 0);
         modules::InstallPluginSettingsMenu();
         modules::InstallLogoAnimation();
         modules::InstallHudModReload();

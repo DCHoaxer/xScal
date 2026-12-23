@@ -1,10 +1,12 @@
 #include "datamanager/server_info.hpp"
 
 #include "common/json.hpp"
+#include "sync/joined_server.hpp"
 #include "sync/world_players.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <vector>
 
 namespace sf::datamanager {
@@ -21,10 +23,30 @@ bool g_hasAddresses{};
 
 constexpr std::size_t kMaximumJsonBytes = 64 * 1024;
 
+// GlobalFunc.as WORLD_TYPE_* constants.
+[[nodiscard]] const char* WorldTypeName(std::uint32_t worldType) noexcept {
+    constexpr const char* kNames[] = {"Invalid", "Normal", "Survival", "NWTemp",
+        "NuclearWinter", "Private", "OpenCustom", "PublicCustom"};
+    return worldType < std::size(kNames) ? kNames[worldType] : "Unknown";
+}
+
+// The game's region-to-name switch (Steam 1.7.28.16 0x2E03CE0), "Region" cut off.
+// Used for both region bytes.
+[[nodiscard]] const char* RegionName(std::uint8_t worldRegion) noexcept {
+    constexpr const char* kNames[] = {"Global", "Local", "USEast1", "USEast2",
+        "USWest1", "USWest2", "EUCentral1", "EUWest1", "EUWest2", "EUWest3",
+        "APSouth1", "APSouthEast2", "APSouthEast1", "APNorthEast1", "APNorthEast2",
+        "AzureUSSouthCentral", "AzureUSEast", "AzureGermanyWestCentral",
+        "AzureAustraliaEast"};
+    return worldRegion < std::size(kNames) ? kNames[worldRegion] : "Unknown";
+}
+
 struct WorldRead final {
     std::vector<WorldPlayer> players;
+    sync::JoinedServer server;
     std::uint64_t worldId{};
     bool inWorld{};
+    bool hasServer{};
 };
 
 [[nodiscard]] ServerReadStatus ReadWorld(WorldRead& read) noexcept {
@@ -34,7 +56,14 @@ struct WorldRead final {
     if (!ReadWorldPlayers(g_addresses, read.players)) {
         return ServerReadStatus::Pending;
     }
-    read.worldId = ReadJoinedWorldId(g_addresses);
+    // read.worldId = ReadJoinedWorldId(g_addresses);
+    // +0x340 is only set by some join paths, the match-make copy by all of them.
+    if (sync::IsJoinedServerHookActive()) {
+        read.hasServer = sync::ReadJoinedServer(read.server);
+        read.worldId = read.hasServer ? read.server.worldId : 0;
+    } else {
+        read.worldId = ReadJoinedWorldId(g_addresses);
+    }
     // The game keeps the world ID after leaving, so the local player has to
     // be in the player map too. Same test as protoSync's UpdateWorld.
     const bool hasLocal = std::any_of(read.players.begin(), read.players.end(),
@@ -56,6 +85,20 @@ struct WorldRead final {
                                    R"({"inWorld":false,"worldId":")");
         json.append(worldId);
         json.push_back('"');
+        if (read.inWorld && read.hasServer) {
+            char fields[256]{};
+            (void)std::snprintf(fields, sizeof(fields),
+                R"(,"worldType":%u,"worldTypeName":"%s","region":%u,"regionName":"%s",)"
+                R"("worldRegion":%u,"worldRegionName":"%s","isOwner":%s)",
+                static_cast<unsigned>(read.server.worldType),
+                WorldTypeName(read.server.worldType),
+                static_cast<unsigned>(read.server.region),
+                RegionName(read.server.region),
+                static_cast<unsigned>(read.server.worldRegion),
+                RegionName(read.server.worldRegion),
+                read.server.isOwner ? "true" : "false");
+            json.append(fields);
+        }
     } catch (...) {
         return false;
     }

@@ -113,6 +113,17 @@ struct ProtoSyncProfile final {
         const ProtoSyncProfile&) const noexcept = default;
 };
 
+// Slot 2 (_Do_call) of the std::function holding PlatformSessionManager's
+// MatchMakeSuccessNotification handler, and the game's function in it.
+// Zero when the Address Library has no records.
+struct MatchMakeProfile final {
+    std::uintptr_t successSlot;
+    std::uintptr_t successDoCall;
+
+    [[nodiscard]] constexpr bool operator==(
+        const MatchMakeProfile&) const noexcept = default;
+};
+
 // Exact-build data for the libdeflate archive decompression. All values or
 // none.
 struct ArchiveStreamProfile final {
@@ -143,6 +154,47 @@ struct ArchiveStreamProfile final {
 
     [[nodiscard]] constexpr bool operator==(
         const ArchiveStreamProfile&) const noexcept = default;
+};
+
+// Exact-build data for the libdeflate texture unpacking. All values or none.
+struct TextureStreamProfile final {
+    std::uintptr_t streamVtable;
+    std::uintptr_t inflate;
+    std::uintptr_t managerVtable;
+    std::uintptr_t upload;
+    std::uintptr_t uploadSlice;
+
+    [[nodiscard]] constexpr bool operator==(
+        const TextureStreamProfile&) const noexcept = default;
+};
+
+// Exact-build data for the short load fades and loader waits. All values or
+// none. The *Read, *Check, *Call, *Set, *Load and *Store members are
+// instructions; the rest are the data and functions they use.
+struct LoadingScreenProfile final {
+    std::uintptr_t loadActive;
+    std::uintptr_t loadActiveSet;
+    std::uintptr_t fadeInSeconds;
+    std::uintptr_t fadeInSecondsRead;
+    std::uintptr_t fadeSeconds;
+    std::uintptr_t fadeSecondsRead;
+    std::uintptr_t manager;
+    std::uintptr_t managerRead;
+    std::uintptr_t modeCheck;
+    std::uintptr_t inFlightRead;
+    std::uintptr_t pendingRead;
+    std::uintptr_t threadRead;
+    std::uintptr_t threadIdCheck;
+    std::uintptr_t callbackRead;
+    std::uintptr_t callbackCall;
+    std::uintptr_t drainCall;
+    std::uintptr_t drain;
+    std::uintptr_t gameCallback;
+    std::uintptr_t gameCallbackLoad;
+    std::uintptr_t gameCallbackStore;
+
+    [[nodiscard]] constexpr bool operator==(
+        const LoadingScreenProfile&) const noexcept = default;
 };
 
 // Exact-build data needed to read ActorValues from the local player.
@@ -460,7 +512,12 @@ struct TargetProfile final {
     config::DataManagerProfile dataManager;
     // Zero when the Address Library has no archive stream records.
     config::ArchiveStreamProfile archiveStream;
+    // Zero when the Address Library has no texture stream records.
+    config::TextureStreamProfile textureStream;
+    // Zero when the Address Library has no loading screen records.
+    config::LoadingScreenProfile loadingScreen;
     config::ProtoSyncProfile protoSync;
+    config::MatchMakeProfile matchMake;
     bool pipBoyStatsEffectsEnabled;
     bool pipBoySpecialEnabled;
     bool pipBoyPlayerInfoEnabled;
@@ -472,6 +529,8 @@ struct TargetProfile final {
     // libScePad Bluetooth enable flag. Zero when the Address Library has no
     // record.
     std::uintptr_t scePadBluetoothFlagOffset;
+    // Value byte of bJobifyMagicUpdate:General. Zero when the Address Library has no record.
+    std::uintptr_t magicUpdateSettingOffset;
 
     [[nodiscard]] constexpr bool operator==(
         const TargetProfile&) const noexcept = default;

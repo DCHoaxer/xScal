@@ -16,4 +16,8 @@ namespace sf::modules {
     std::span<const unsigned char> swf,
     xscal::Ref& loaderRef);
 
+// Writes data at the position of a flash.utils.ByteArray. data.size() has to be
+// a multiple of 4 in every call but the last one.
+[[nodiscard]] bool AppendBytes(const xscal::Value& bytes, std::span<const unsigned char> data);
+
 }  // namespace sf::modules
