@@ -14,6 +14,7 @@
 #include "datamanager/server_info.hpp"
 #include "hook/movie_root_hook.hpp"
 #include "input/input_state.hpp"
+#include "modules/core/world_join.hpp"
 #include "platform/diagnostics.hpp"
 #include "xscal/plugin_api.h"
 #include "plugins/plugins.hpp"
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -497,6 +499,78 @@ template <datamanager::ServerReadStatus (*kBuildJson)(std::string&) noexcept>
             return call.result->SetString(kPendingWorldPayload);
         default:
             return call.result->SetString(kInvalidRequestPayload);
+    }
+}
+
+[[nodiscard]] bool TryGetBooleanArgument(
+    const ScaleformCall& call,
+    std::size_t argumentIndex,
+    bool& decoded) noexcept {
+    decoded = false;
+    if (argumentIndex >= call.argumentCount) {
+        return false;
+    }
+    if (call.values != nullptr) {
+        const XScalScaleformValue& value = call.values[argumentIndex];
+        decoded = value.value.booleanValue != 0;
+        return value.type == XSCAL_SCALEFORM_VALUE_BOOLEAN;
+    }
+    if (call.arguments == nullptr) {
+        return false;
+    }
+    const auto candidates = ReadArgumentCandidates(
+        static_cast<const std::byte*>(call.arguments) +
+        argumentIndex * layout::kFunctionArgumentSize);
+    for (const auto& candidate : {candidates.primary, candidates.fallback}) {
+        if ((static_cast<std::uint8_t>(candidate.type) & layout::kTypeMask) ==
+            layout::kBooleanType) {
+            // the rest of the payload is junk
+            decoded = static_cast<std::uint8_t>(candidate.payload) != 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Server.Join(worldId, worldType = 1, worldRegion = last joined, rejoin = false)
+[[nodiscard]] bool HandleServerJoin(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::string_view worldIdText;
+    std::uint64_t worldId{};
+    std::uint32_t worldType = 1;
+    std::uint32_t regionValue{};
+    std::optional<std::uint8_t> worldRegion;
+    if ((call.arguments == nullptr && call.values == nullptr) ||
+        call.argumentCount < 2 ||
+        !TryGetScaleformStringArgument(call, 1, worldIdText, 17) ||
+        !modules::ParseWorldId(worldIdText, worldId) ||
+        (call.argumentCount > 2 &&
+            !TryGetUnsignedArgument(call, 2, 7, false, worldType))) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    if (call.argumentCount > 3) {
+        if (!TryGetUnsignedArgument(
+                call, 3, (std::numeric_limits<std::uint8_t>::max)(), true, regionValue)) {
+            return call.result->SetString(kInvalidRequestPayload);
+        }
+        worldRegion = static_cast<std::uint8_t>(regionValue);
+    }
+    bool rejoin = false;
+    if (call.argumentCount > 4 && !TryGetBooleanArgument(call, 4, rejoin)) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    switch (modules::RequestWorldJoin(worldId, worldType, worldRegion, rejoin)) {
+        case modules::WorldJoinResult::Queued:
+            return call.result->SetString(R"json({"status":"queued"})json");
+        case modules::WorldJoinResult::NotReady:
+            return call.result->SetString(R"json({"status":"error","reason":"not_ready"})json");
+        case modules::WorldJoinResult::AlreadyInWorld:
+            return call.result->SetString(R"json({"status":"error","reason":"already_in_world"})json");
+        case modules::WorldJoinResult::Busy:
+            return call.result->SetString(R"json({"status":"error","reason":"join_in_progress"})json");
+        default:
+            return call.result->SetString(kUnavailableWorldPayload);
     }
 }
 
@@ -1292,6 +1366,7 @@ constexpr std::array kScaleformCallbacks{
     ScaleformCallbackDefinition{
         "Server.GetWorldId",
         &HandleServerRead<&datamanager::BuildWorldIdJson>},
+    ScaleformCallbackDefinition{"Server.Join", &HandleServerJoin},
     ScaleformCallbackDefinition{"log", &LogChatMessage},
     ScaleformCallbackDefinition{
         "writeBlockFile",

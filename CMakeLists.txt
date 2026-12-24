@@ -122,6 +122,7 @@ set(XSCAL_CORE_SOURCES
     src/modules/core/perf_panel_paint.cpp
     src/modules/core/plugin_picture.cpp
     src/modules/core/plugin_settings_menu.cpp
+    src/modules/core/world_join.cpp
     src/modules/xscal_priority/xscal_priority.cpp
     src/platform/windows_memory.cpp
     src/runtime/runtime.cpp

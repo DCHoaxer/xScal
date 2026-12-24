@@ -16,6 +16,7 @@
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
 #include "modules/core/hud_mod_reload.hpp"
+#include "modules/core/world_join.hpp"
 #include "modules/core/loading_screen.hpp"
 #include "modules/core/logo_animation.hpp"
 #include "modules/core/perf_panel.hpp"
@@ -1110,6 +1111,7 @@ VtableHookStatus InitializeCurrentProcess(
         modules::InstallPluginSettingsMenu();
         modules::InstallLogoAnimation();
         modules::InstallHudModReload();
+        modules::InstallWorldJoin();
         modules::SetPerfPanelGameVersion(found);
     }
     StartBackgroundJob(platform, std::move(job));
