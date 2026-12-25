@@ -24,6 +24,7 @@ enum class IniSection {
     Scaleform,
     XScalPriority,
     PerfPanel,
+    Files,
 };
 
 struct IniSectionName final {
@@ -38,6 +39,7 @@ constexpr std::array kIniSectionNames{
     IniSectionName{IniSection::Scaleform, "Scaleform"},
     IniSectionName{IniSection::XScalPriority, "xScalPriority"},
     IniSectionName{IniSection::PerfPanel, "PerfPanel"},
+    IniSectionName{IniSection::Files, "Files"},
 };
 
 [[nodiscard]] constexpr bool IsSpace(char character) noexcept {
@@ -379,6 +381,9 @@ bool ApplyXScalIni(
             } else if (section == IniSection::PerfPanel) {
                 applied = ApplyPerfPanelSetting(
                     name, value, config.perfPanel);
+            } else if (section == IniSection::Files) {
+                applied = EqualsIgnoreCase(name, "overwriteInPlace") &&
+                    ReadBoolean(value, config.files.overwriteInPlace);
             } else {
                 applied = ApplyXScalPrioritySetting(
                     name, value, config.xscalPriority);
