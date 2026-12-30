@@ -1,8 +1,7 @@
 # xScal  
 
 xScal enchances the game's Scaleform capabilities. 
-
-Autor: Krzysztof Przybylewski (DCHoaxer)
+ 
 
 ## Network access
 
