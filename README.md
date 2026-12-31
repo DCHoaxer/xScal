@@ -63,46 +63,6 @@ Code: `DownloadAddressLibrary` and `Library::Parse` in
 `OfferAddressLibraryDownload` and `RunBackgroundJob` in
 [`src/runtime/runtime.cpp`](src/runtime/runtime.cpp).
 
-## Performance panel
-
-`~` shows a panel with FPS, frame time, CPU use, RAM, VRAM and their graphs.
-`Shift+~` lets the mouse point at parts of the bars to see their names and
-sizes. While the panel is open the game gets no keyboard, mouse or controller
-input; Alt+F4 still works. Esc closes the panel. With `Framegen.Pack2` installed, the panel also lists the Frame
-Generation options: Up and Down select one, Left and Right change it.
-The FPS OVERLAY row on the same tab turns on a thin one-line strip with FPS,
-frame time, CPU, GPU load and time, VRAM and RAM that stays on screen while the
-panel is closed. VRAM shows what the game uses and the most Windows or Proton
-lets it use. GPU load comes from the NVIDIA driver; with other cards
-only the GPU time is shown. TIMES IN OVERLAY adds a list
-under it with the time per frame now, over the last 5 seconds and
-at worst since the last loading screen, of the HUD (`HUDMenu.swf` with
-its HUD mods), of the busiest other menu, of all plugins and of the five slowest
-plugins by name, and writes these times to `xscal.log` once a minute.
-The BA2 MODS tab lists the mod archives of `sResourceArchive2List` in load
-order, then the ones turned off from the panel, then other `.ba2` files in
-`Data` that no INI lists. Right turns the selected archive on and Left turns it off;
-Shift+Up and Shift+Down move it in the load order. Right on the
-last row, + ADD ARCHIVE, shows the `.ba2` files in `Data` that are not in the
-list: select one and press Right to add it to the end of the load
-order, turned on, or Left to go back. Delete takes the selected archive out of the list; it stays
-out even when its file is in `Data`, until it is added again. Archives that are on are
-numbered in load order, and names are shown as written in the INI. Each change is written to
-`Fallout76Custom.ini` (`Project76Custom.ini` on Game Pass) at once (the first
-change keeps a copy with `.xscal-backup` added to the name), and archives that are off keep their place
-in `Data\XSCAL\Ba2Mods.ini`. The change is also applied to the running game:
-an archive turned on is loaded, and the game's file index is rewritten so
-later archives win again. Files the game has already loaded change only when
-it loads them again, for example after a world change. An archive turned off
-stays open until the game exits, and the game has at most 256 archive slots
-for each archive type.
-The HUD MODS tab lists the mods of `Data\hudmodloader.ini`. Right on the last
-row, + ADD MOD, shows the `.swf` files in mod archives and `Data\Interface` that
-are not in the list, with the archive each is in: Right adds the selected one,
-Left goes back. Menu files of plugins are
-shown too.
-Settings are in the `[PerfPanel]` section of `xscal.ini`.
-
 ## Saving files
 
 xScal saves a file by writing a temporary file and renaming it over the
