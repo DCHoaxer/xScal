@@ -14,6 +14,9 @@ inline constexpr std::size_t kFunctionArgumentSize = 0x30;
 // same 0x30-byte element stride as native call arguments, not the 0x40 size
 // of a single value.
 inline constexpr std::size_t kValueArrayStride = kFunctionArgumentSize;
+// Same for the value at FunctionParams::result. It is on the game's stack right
+// before the FunctionParams, so a longer write clears its result pointer.
+inline constexpr std::size_t kResultValueSize = kFunctionArgumentSize;
 // The userData given to MovieRoot::CreateFunction is stored in the function
 // object at +0x50 and passed to the handler at FunctionParams + 0x30 (Steam
 // 1.7.26.22, function object execute 0x25A1DC0: mov rax,[rsi+0x50];
@@ -33,13 +36,17 @@ inline constexpr std::size_t kGetVariableVtableOffset = 0x190;
 inline constexpr std::size_t kInvokeVtableOffset = 0x1C8;
 inline constexpr std::uint8_t kTypeMask = 0x8F;
 inline constexpr std::uint8_t kOwnedValueFlag = 0x40;
+inline constexpr std::uint8_t kNullType = 1;
 inline constexpr std::uint8_t kBooleanType = 2;
 inline constexpr std::uint8_t kIntType = 3;
 inline constexpr std::uint8_t kUIntType = 4;
 inline constexpr std::uint8_t kNumberType = 5;
 inline constexpr std::uint8_t kStringType = 6;
 inline constexpr std::uint8_t kObjectType = 8;
+inline constexpr std::uint8_t kArrayType = 9;
 inline constexpr std::uint8_t kDisplayObjectType = 10;
+// A method read from an object. Its data pointer can have bit 1 set.
+inline constexpr std::uint8_t kClosureType = 11;
 inline constexpr std::size_t kMaxScaleformStringLength = 0x1000000;
 inline constexpr std::size_t kMaxReturnStringLength = 20 * 1024 * 1024;
 

@@ -6,12 +6,16 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <string>
 
 namespace sf::enemy_meter {
 namespace {
@@ -55,6 +59,60 @@ struct NativeObjectLayout final {
 
 constexpr NativeObjectLayout kObjectLayout{};
 
+// What the game hands to the HUD's enemy meter. The first three are string pool entries.
+struct TargetRecord final {
+    std::uintptr_t name;
+    std::array<std::uintptr_t, 2> extraNames;
+    float healthPercent;
+    float secondPercent;
+    std::uint32_t level;
+    std::uint8_t unknown24;
+    std::uint8_t starCount;
+    std::uint8_t hasSymbol;
+    std::uint8_t showsRepairIcon;
+    std::uint8_t isHostile;
+    std::uint8_t isFriendly;
+    std::uint8_t isBoss;
+    std::uint8_t pad2B;
+    std::int32_t encounterType;
+    std::int32_t encounterLevel;
+    std::uint32_t pad34;
+    std::uintptr_t ownerName;
+    std::uintptr_t ownerAvatar;
+    std::int32_t wantedLevel;
+    std::uint32_t unknown4C;
+    // Only set for actors.
+    std::uint32_t handle;
+    std::uint8_t hasHandle;
+    std::array<std::uint8_t, 3> pad55;
+};
+static_assert(offsetof(TargetRecord, healthPercent) == 0x18);
+static_assert(offsetof(TargetRecord, level) == 0x20);
+static_assert(offsetof(TargetRecord, isHostile) == 0x28);
+static_assert(offsetof(TargetRecord, encounterType) == 0x2C);
+static_assert(offsetof(TargetRecord, wantedLevel) == 0x48);
+static_assert(sizeof(TargetRecord) == TargetWatch::kRecordSize);
+
+// In the target model.
+constexpr std::size_t kTargetRecordOffset = 0xE0;
+constexpr std::size_t kHasTargetRecordOffset = 0x138;
+constexpr std::size_t kTargetLockOffset = 0x140;
+constexpr LONG kLockedForWriting = static_cast<LONG>(0x80000000);
+
+struct TargetCopy final {
+    bool hasTarget;
+    TargetRecord record;
+    // The name and the two extra names.
+    std::array<std::array<char, 256>, 3> texts;
+};
+
+enum class CopyStatus : std::uint8_t {
+    Failed,
+    // A game thread is changing it.
+    Busy,
+    Copied,
+};
+
 struct NativeRuntime final {
     config::NativeEnemyMeterProfile profile{};
     std::uintptr_t targetEventSourceGlobal{};
@@ -64,20 +122,13 @@ struct NativeRuntime final {
     std::uintptr_t referenceControlVtable{};
     std::uintptr_t referenceDestroy{};
     bool active{};
-    // Last values the VATS collector returned, for the target handle and the
-    // object it resolved to. Zeroed with the rest of the state on configure
-    // and reset.
-    std::uint32_t cachedHandle{};
-    std::uintptr_t cachedTarget{};
-    ULONGLONG cachedTick{};
-    Resistances cachedValues{};
+    // The target the resistances belong to. They are read once per target.
+    std::uint32_t resistancesHandle{};
+    Resistances resistances{};
+    // Used when the game is busy with the record.
+    TargetCopy lastTarget{};
+    TargetWatch watch{};
 };
-
-// xsGetEnemyMeterData can be called on every frame, and each read runs the
-// game's VATS collector. A cached result is used only for the same handle and
-// the same resolved object, so a new target is always read from the game; for
-// the same target the values are at most this old.
-constexpr ULONGLONG kResistanceCacheMilliseconds = 100;
 
 NativeRuntime runtime;
 std::mutex runtimeMutex;
@@ -93,13 +144,6 @@ struct EventSinkArray final {
 };
 static_assert(sizeof(EventSinkArray) == 0x18);
 
-struct TargetModelHandle final {
-    std::uint32_t value;
-    std::uint8_t valid;
-};
-static_assert(sizeof(TargetModelHandle) == 0x08);
-
-
 [[nodiscard]] bool ReadPointer(
     std::uintptr_t address,
     std::uintptr_t& value) noexcept {
@@ -111,57 +155,26 @@ static_assert(sizeof(TargetModelHandle) == 0x08);
             sizeof(value));
 }
 
-[[nodiscard]] bool TryGetTargetHandle(
-    const NativeRuntime& state,
-    std::uint32_t& handle) noexcept {
-    handle = 0;
+// 0 when the HUD isn't loaded.
+[[nodiscard]] std::uintptr_t FindTargetModel(const NativeRuntime& state) noexcept {
     std::uintptr_t eventSource{};
-    if (!ReadPointer(
-            state.targetEventSourceGlobal, eventSource)) {
-        return false;
-    }
-
     EventSinkArray sinks{};
-    if (!platform::TryCopyBytes(
-            reinterpret_cast<const void*>(
-                eventSource +
-                    state.profile.targetEventSourceSinksOffset),
-            &sinks,
-            sizeof(sinks)) ||
-        sinks.data == 0 ||
-        sinks.size == 0 ||
-        sinks.size > sinks.capacity ||
-        sinks.size > kMaxTargetEventSinks) {
-        return false;
+    if (!ReadPointer(state.targetEventSourceGlobal, eventSource) ||
+        !platform::TryCopyBytes(
+            reinterpret_cast<const void*>(eventSource + state.profile.targetEventSourceSinksOffset),
+            &sinks, sizeof(sinks)) ||
+        sinks.data == 0 || sinks.size > sinks.capacity || sinks.size > kMaxTargetEventSinks) {
+        return 0;
     }
-
     for (std::uint32_t index = 0; index < sinks.size; ++index) {
         std::uintptr_t candidate{};
         std::uintptr_t vtable{};
-        if (!ReadPointer(
-                sinks.data +
-                    index * sizeof(std::uintptr_t),
-                candidate) ||
-            !ReadPointer(candidate, vtable) ||
-            vtable != state.targetModelVtable) {
-            continue;
+        if (ReadPointer(sinks.data + index * sizeof(std::uintptr_t), candidate) &&
+            ReadPointer(candidate, vtable) && vtable == state.targetModelVtable) {
+            return candidate;
         }
-        TargetModelHandle modelHandle{};
-        if (!platform::TryCopyBytes(
-                reinterpret_cast<const void*>(
-                    candidate +
-                        state.profile.targetModelHandleOffset),
-                &modelHandle,
-                sizeof(modelHandle)) ||
-            modelHandle.valid == 0 ||
-            modelHandle.value == 0) {
-            continue;
-        }
-        handle = modelHandle.value;
-        return true;
     }
-
-    return false;
+    return 0;
 }
 
 using ResolveObjectHandle = void*(__fastcall*)(
@@ -181,6 +194,94 @@ void ReleaseTarget(
             exceptionCode == EXCEPTION_IN_PAGE_ERROR
         ? EXCEPTION_EXECUTE_HANDLER
         : EXCEPTION_CONTINUE_SEARCH;
+}
+
+// Only inside __try.
+void CopyPoolText(std::uintptr_t entry, std::span<char> text) {
+    constexpr std::uint32_t kIsLink = 1u << 14;
+    text[0] = '\0';
+    for (int links = 0; entry != 0 && links < 8 &&
+            (*reinterpret_cast<const std::uint32_t*>(entry + 0x8) & kIsLink) != 0; ++links) {
+        entry = *reinterpret_cast<const std::uintptr_t*>(entry + 0x10);
+    }
+    if (entry == 0) {
+        return;
+    }
+    const auto* const characters = reinterpret_cast<const char*>(entry + 0x18);
+    std::size_t length = ::strnlen(characters, text.size());
+    if (length == text.size()) {
+        --length;
+        // Not in the middle of a character.
+        while (length != 0 && (static_cast<std::uint8_t>(characters[length]) & 0xC0) == 0x80) {
+            --length;
+        }
+    }
+    std::memcpy(text.data(), characters, length);
+    text[length] = '\0';
+}
+
+// This one is a spin lock. Taking it like the lock of the feeds would leave it
+// locked for good.
+[[nodiscard]] CopyStatus CopyTarget(std::uintptr_t model, bool copiesTexts, TargetCopy& copy) noexcept {
+    auto* const owner = reinterpret_cast<volatile LONG*>(model + kTargetLockOffset);
+    auto* const state = owner + 1;
+    const auto thread = static_cast<LONG>(::GetCurrentThreadId());
+    CopyStatus status = CopyStatus::Failed;
+    bool isLocked = false;
+    __try {
+        if (*owner != thread) {
+            isLocked = ::InterlockedCompareExchange(state, kLockedForWriting, 0) == 0;
+            if (isLocked) {
+                *owner = thread;
+            } else {
+                status = CopyStatus::Busy;
+            }
+        }
+        if (status != CopyStatus::Busy) {
+            copy.hasTarget = *reinterpret_cast<const std::uint8_t*>(model + kHasTargetRecordOffset) != 0;
+            if (copy.hasTarget) {
+                std::memcpy(
+                    &copy.record, reinterpret_cast<const void*>(model + kTargetRecordOffset), sizeof(copy.record));
+                if (copiesTexts) {
+                    CopyPoolText(copy.record.name, copy.texts[0]);
+                    CopyPoolText(copy.record.extraNames[0], copy.texts[1]);
+                    CopyPoolText(copy.record.extraNames[1], copy.texts[2]);
+                }
+            }
+            status = CopyStatus::Copied;
+        }
+    } __except (MemoryAccessExceptionFilter(GetExceptionCode())) {
+        status = CopyStatus::Failed;
+    }
+    if (isLocked) {
+        *owner = 0;
+        ::InterlockedExchange(state, 0);
+    }
+    return status;
+}
+
+// The text the HUD shows, with its symbol for legendary stars.
+[[nodiscard]] std::string BuildTargetName(const TargetCopy& target) {
+    std::string name{target.texts[0].data()};
+    if (target.texts[1][0] != '\0' || target.texts[2][0] != '\0') {
+        name += " |";
+        for (std::size_t index = 1; index < target.texts.size(); ++index) {
+            if (target.texts[index][0] != '\0') {
+                name += ' ';
+                name += target.texts[index].data();
+            }
+        }
+    }
+    if (target.record.hasSymbol != 0 || target.record.starCount != 0) {
+        name += ' ';
+        if (target.record.hasSymbol != 0) {
+            name += "\xC2\xA4";
+        }
+        for (int star = 0; star < (std::min)(int{target.record.starCount}, 8); ++star) {
+            name += "\xC2\xAC";
+        }
+    }
+    return name;
 }
 
 // Turns the native reads off after a fault in a game function. Without this,
@@ -303,53 +404,31 @@ void ReleaseTarget(
     }
 }
 
-[[nodiscard]] bool ReadValues(
+[[nodiscard]] std::optional<Resistances> ReadResistances(
     NativeRuntime& state,
-    Resistances& values) noexcept {
-    std::uint32_t handle{};
-    if (!TryGetTargetHandle(state, handle)) {
-        return false;
+    std::uint32_t handle) noexcept {
+    if (handle == state.resistancesHandle) {
+        return state.resistances;
     }
-
     std::uintptr_t target{};
     if (!TryResolveTarget(state, handle, target)) {
-        return false;
+        return std::nullopt;
     }
-
-    const ULONGLONG now = ::GetTickCount64();
-    if (state.cachedHandle == handle && state.cachedTarget == target &&
-        now - state.cachedTick < kResistanceCacheMilliseconds) {
-        values = state.cachedValues;
-        ReleaseTarget(state, target);
-        return true;
-    }
-    state.cachedHandle = 0;
-    state.cachedTarget = 0;
-
     std::uint8_t formType{};
-    const bool actor =
+    Resistances values{};
+    const bool isRead =
         platform::TryCopyBytes(
-            reinterpret_cast<const void*>(
-                target + kObjectLayout.formTypeOffset),
-            &formType,
-            sizeof(formType)) &&
-        (formType == kObjectLayout.actorFormTypeA ||
-         formType == kObjectLayout.actorFormTypeB);
-
-    if (!actor) {
-        ReleaseTarget(state, target);
-        return false;
-    }
-
-    const bool success = ReadStockVatsResistances(state, target, values);
+            reinterpret_cast<const void*>(target + kObjectLayout.formTypeOffset),
+            &formType, sizeof(formType)) &&
+        (formType == kObjectLayout.actorFormTypeA || formType == kObjectLayout.actorFormTypeB) &&
+        ReadStockVatsResistances(state, target, values);
     ReleaseTarget(state, target);
-    if (success) {
-        state.cachedHandle = handle;
-        state.cachedTarget = target;
-        state.cachedTick = now;
-        state.cachedValues = values;
+    if (!isRead) {
+        return std::nullopt;
     }
-    return success;
+    state.resistancesHandle = handle;
+    state.resistances = values;
+    return values;
 }
 
 }  // namespace
@@ -380,19 +459,86 @@ void ResetNativeRuntime() noexcept {
     runtime = {};
 }
 
-bool ReadNativeResistances(
-    std::optional<Resistances>& resistances) noexcept {
-    resistances.reset();
-    std::scoped_lock lock{runtimeMutex};
+bool ReadNativeTarget(ReadStatus& status, Snapshot& snapshot) noexcept {
+    try {
+        const std::scoped_lock lock{runtimeMutex};
+        const std::uintptr_t model = runtime.active ? FindTargetModel(runtime) : 0;
+        if (model == 0) {
+            return false;
+        }
+        TargetCopy target{};
+        switch (CopyTarget(model, true, target)) {
+            case CopyStatus::Failed:
+                DisableAfterFault(runtime, "target record");
+                return false;
+            case CopyStatus::Busy:
+                break;
+            case CopyStatus::Copied:
+                runtime.lastTarget = target;
+                break;
+        }
+        const TargetCopy& last = runtime.lastTarget;
+        snapshot = {};
+        snapshot.name = last.hasTarget ? BuildTargetName(last) : std::string{};
+        if (snapshot.name.empty()) {
+            runtime.resistancesHandle = 0;
+            status = ReadStatus::NoTarget;
+            return true;
+        }
+        const TargetRecord& record = last.record;
+        if (record.level != 0) {
+            snapshot.level = record.level;
+        }
+        if (std::isfinite(record.healthPercent)) {
+            snapshot.health = std::clamp(record.healthPercent / 100.0, 0.0, 1.0);
+        }
+        snapshot.kind = record.isHostile != 0 || record.wantedLevel > 1
+            ? TargetKind::Enemy
+            : TargetKind::Friendly;
+        if (record.encounterType > 0 && record.encounterLevel >= 1 && record.encounterLevel <= 3) {
+            snapshot.bossType = static_cast<std::uint32_t>(record.encounterLevel);
+        }
+        if (record.hasHandle != 0 && record.handle != 0) {
+            snapshot.resistances = ReadResistances(runtime, record.handle);
+        }
+        status = ReadStatus::Target;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::uint32_t TargetWatch::Update(std::span<const std::byte> record) noexcept {
+    const bool hasTarget = record.size() == kRecordSize;
+    if (hasTarget != hasTarget_ || (hasTarget && !std::ranges::equal(record, record_))) {
+        hasTarget_ = hasTarget;
+        if (hasTarget) {
+            std::ranges::copy(record, record_.begin());
+        }
+        ++number_;
+    }
+    return number_ != 0 ? number_ : ++number_;
+}
+
+std::uint32_t FindTargetChangeNumber() noexcept {
+    const std::scoped_lock lock{runtimeMutex};
     if (!runtime.active) {
-        return false;
+        return 0;
     }
-    Resistances values{};
-    if (!ReadValues(runtime, values)) {
-        return false;
+    const std::uintptr_t model = FindTargetModel(runtime);
+    TargetCopy target;
+    target.hasTarget = false;
+    switch (model != 0 ? CopyTarget(model, false, target) : CopyStatus::Copied) {
+        case CopyStatus::Failed:
+            DisableAfterFault(runtime, "target record");
+            return 0;
+        case CopyStatus::Busy:
+            return runtime.watch.Number();
+        case CopyStatus::Copied:
+            break;
     }
-    resistances = values;
-    return true;
+    return runtime.watch.Update(
+        target.hasTarget ? std::as_bytes(std::span{&target.record, 1}) : std::span<const std::byte>{});
 }
 
 }  // namespace sf::enemy_meter

@@ -54,14 +54,15 @@ bool PipBoySliceProviderBase::IsActive() const noexcept {
 }
 
 GameProviderRequestStatus PipBoySliceProviderBase::Request(
-    std::string& json) noexcept {
+    std::string& json,
+    bool needsFresh) noexcept {
     json.clear();
 
     std::shared_lock lifecycleLock{lifecycleMutex_};
     if (!installed_) {
         return GameProviderRequestStatus::Inactive;
     }
-    if (const auto hit = cache_.CopyFresh(json);
+    if (const auto hit = needsFresh ? JsonResultCache::Lookup::Miss : cache_.CopyFresh(json);
         hit != JsonResultCache::Lookup::Miss) {
         return hit == JsonResultCache::Lookup::Hit
             ? GameProviderRequestStatus::Delivered
@@ -72,7 +73,7 @@ GameProviderRequestStatus PipBoySliceProviderBase::Request(
     // then read the result of the first build instead of each reading
     // the game again.
     std::scoped_lock buildLock{buildMutex_};
-    if (const auto hit = cache_.CopyFresh(json);
+    if (const auto hit = needsFresh ? JsonResultCache::Lookup::Miss : cache_.CopyFresh(json);
         hit != JsonResultCache::Lookup::Miss) {
         return hit == JsonResultCache::Lookup::Hit
             ? GameProviderRequestStatus::Delivered

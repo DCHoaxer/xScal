@@ -2,6 +2,7 @@
 
 #include "common/ascii_case.hpp"
 #include "common/json.hpp"
+#include "datamanager/change_counter.hpp"
 #include "datamanager/game_string.hpp"
 #include "platform/diagnostics.hpp"
 #include "platform/native_access.hpp"
@@ -644,6 +645,65 @@ private:
     return LocalPlayerEffectsStatus::Success;
 }
 
+[[nodiscard]] bool HashPointers(
+    std::uintptr_t address,
+    std::size_t count,
+    std::uint64_t& hash) noexcept {
+    __try {
+        const auto* const values = reinterpret_cast<const std::uintptr_t*>(address);
+        for (std::size_t index = 0; index < count; ++index) {
+            hash = AddToHash(hash, values[index]);
+        }
+    } __except (MemoryAccessExceptionFilter(GetExceptionCode())) {
+        return false;
+    }
+    return true;
+}
+
+}
+
+ActiveEffectListStatus ReadNativeActiveEffectListKey(
+    const ResolvedNativeActiveEffectRuntime& runtime,
+    std::uint64_t& key) noexcept {
+    const auto& profile = runtime.layout;
+    std::uintptr_t player{};
+    std::uintptr_t primaryVtable{};
+    std::uintptr_t magicTargetVtable{};
+    void* list{};
+    if (!ReadNativeActiveEffectSourcePlayer(runtime, player) ||
+        !platform::TryCopyBytes(
+            reinterpret_cast<const void*>(player), &primaryVtable, sizeof(primaryVtable)) ||
+        !platform::TryCopyBytes(
+            reinterpret_cast<const void*>(player + profile.localPlayerMagicTargetOffset),
+            &magicTargetVtable, sizeof(magicTargetVtable)) ||
+        primaryVtable != runtime.localPlayerPrimaryVtable ||
+        magicTargetVtable != runtime.localPlayerMagicTargetVtable ||
+        !CallGetActiveEffects(
+            runtime.getActiveEffects, player + profile.localPlayerMagicTargetOffset, list)) {
+        return ActiveEffectListStatus::Unavailable;
+    }
+    std::uint64_t hash = AddToHash(kHashStart, player);
+    if (list != nullptr) {
+        const auto address = reinterpret_cast<std::uintptr_t>(list);
+        const ActiveEffectsTryReadGuard guard{
+            reinterpret_cast<ActiveEffectsLockOperation>(runtime.releaseActiveEffectsReadLock),
+            reinterpret_cast<void*>(address + profile.activeEffectsLockOffset)};
+        if (!guard) {
+            return guard.Status() == ActiveEffectsReadLockStatus::Busy
+                ? ActiveEffectListStatus::Busy
+                : ActiveEffectListStatus::Unavailable;
+        }
+        EffectPointerArray effects{};
+        if (!platform::TryCopyBytes(list, &effects, sizeof(effects)) ||
+            effects.end < effects.begin ||
+            (effects.end - effects.begin) / sizeof(std::uintptr_t) > kMaximumEffects ||
+            !HashPointers(
+                effects.begin, (effects.end - effects.begin) / sizeof(std::uintptr_t), hash)) {
+            return ActiveEffectListStatus::Unavailable;
+        }
+    }
+    key = hash;
+    return ActiveEffectListStatus::Read;
 }
 
 bool ResolveNativeActiveEffectRuntime(

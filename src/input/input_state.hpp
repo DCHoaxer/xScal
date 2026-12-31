@@ -1,11 +1,14 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace sf {
 
@@ -72,6 +75,13 @@ public:
     [[nodiscard]] bool UnregisterKey(std::uint8_t key) noexcept;
     void ClearKeys() noexcept;
     [[nodiscard]] bool IsKeyPressed(std::uint8_t key) noexcept;
+    [[nodiscard]] bool IsKeyPressed(std::uint8_t key, std::uint8_t userKey) noexcept;
+    [[nodiscard]] std::bitset<256> HeldKeys() const noexcept;
+    [[nodiscard]] std::bitset<256> HeldKeys(const std::bitset<256>& keys) const noexcept;
+    [[nodiscard]] bool IsGameInForeground() const noexcept;
+    // Bit N is set while keys[N] is held. The keys don't have to be registered.
+    [[nodiscard]] std::uint32_t PressedKeyBits(
+        std::span<const std::uint8_t> keys) const noexcept;
 
     [[nodiscard]] bool RegisterGamepadButtons(
         std::uint16_t buttons,
@@ -105,7 +115,11 @@ public:
     // still reports it because GetAsyncKeyState does not depend on messages.
     [[nodiscard]] bool SuppressKey(std::uint8_t key) noexcept;
     [[nodiscard]] bool UnsuppressKey(std::uint8_t key) noexcept;
+    [[nodiscard]] bool IsKeySuppressed(std::uint8_t key) noexcept;
     [[nodiscard]] bool ClearKeySuppressions() noexcept;
+
+    // all but Alt+F4, keys held since before still get released in the game
+    [[nodiscard]] bool HideInputFromGame(bool hidden) noexcept;
 
     // While captured, WM_INPUT mouse records are added to the totals returned
     // by PollMouse and are not passed to Fallout. Relative motion only:
@@ -117,23 +131,36 @@ public:
     [[nodiscard]] MouseSnapshot PollMouse() noexcept;
     [[nodiscard]] bool EndMouseCapture() noexcept;
 
-    [[nodiscard]] std::uint32_t BeginTextInput() noexcept;
+    // all HUD mods share one movie, mod tells them apart
+    [[nodiscard]] std::uint32_t BeginTextInput(
+        void* movieRoot = nullptr, std::string_view mod = {}) noexcept;
     [[nodiscard]] bool PollTextInput(
         std::uint32_t sessionId, TextInputSnapshot& snapshot) noexcept;
+    [[nodiscard]] bool ReadTextInputChange(
+        const void* movieRoot, std::string_view mod, TextInputSnapshot& snapshot) noexcept;
+    [[nodiscard]] bool IsOtherModTyping(std::string_view mod) noexcept;
     [[nodiscard]] bool EndTextInput(std::uint32_t sessionId) noexcept;
+    [[nodiscard]] bool SetTextInput(std::uint32_t sessionId, std::string_view text) noexcept;
+    void EndMovieTextInput(void* movieRoot) noexcept;
     [[nodiscard]] bool FilterKeyboardMessage(
         unsigned int message,
         std::uintptr_t wParam,
         std::intptr_t lParam) noexcept;
+    // public for the tests, they can't make a raw input handle
+    [[nodiscard]] bool FilterRawKey(std::uint16_t virtualKey, bool isReleased) noexcept;
 
 private:
     [[nodiscard]] bool StartSubclassInstall(void* window) noexcept;
     void TakeSubclassInstallResult(bool abandon) noexcept;
+    void CloseTextInput() noexcept;
+    [[nodiscard]] bool CopyTextInput(TextInputSnapshot& snapshot) const noexcept;
+    void LogTextInputRefusal(const char* reason) noexcept;
     [[nodiscard]] bool FilterSuppressedKey(
         unsigned int message,
         std::uintptr_t wParam,
         std::intptr_t lParam) noexcept;
     [[nodiscard]] bool FilterSuppressedRawInput(std::intptr_t lParam) noexcept;
+    void NoteKeysHeldInGame() noexcept;
     [[nodiscard]] bool FilterMouseRawInput(std::intptr_t lParam) noexcept;
     [[nodiscard]] bool InstallSubclassIfMissing() noexcept;
 
@@ -157,6 +184,9 @@ private:
     void* pendingSubclassWindow_{};
     bool subclassInstallPending_{};
     std::uint32_t textInputSession_{};
+    void* textInputMovieRoot_{};
+    std::string textInputMod_;
+    const char* loggedTextInputRefusal_{};
     std::uint32_t nextTextInputSession_{1};
     std::uint32_t textInputRevision_{};
     TextInputStatus textInputStatus_{TextInputStatus::Active};
@@ -170,6 +200,8 @@ private:
     // consumed even after the key is unsuppressed.
     std::bitset<256> consumedDownKeys_;
     std::bitset<256> consumedRawDownKeys_;
+    std::bitset<256> gameRawDownKeys_;
+    std::atomic<bool> inputHidden_{};
     // Set when a suppressed key-down was consumed. The WM_CHAR that
     // TranslateMessage posted for it is consumed next.
     bool swallowNextChar_{};

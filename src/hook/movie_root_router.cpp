@@ -74,43 +74,6 @@ bool IsProtoSyncAlias(std::string_view path) noexcept {
     return false;
 }
 
-bool IsChatInterfaceAlias(std::string_view path) noexcept {
-    constexpr std::string_view interfaceSuffix = ".chatInterface";
-    constexpr std::string_view methodNames[]{
-        "getRuntimeInfo",
-        "connect",
-        "getAuthState",
-        "getConnectionState",
-        "sendMessage",
-        "disconnect",
-        "reportMessage",
-        "moderationAction",
-        "logout",
-        "clearChatAuth",
-        "pollEvents",
-    };
-    const auto interfaceOffset = path.rfind(interfaceSuffix);
-    if (interfaceOffset == std::string_view::npos ||
-        !IsObjectAlias(path.substr(0, interfaceOffset))) {
-        return false;
-    }
-    const auto remainder = path.substr(
-        interfaceOffset + interfaceSuffix.size());
-    if (remainder.empty()) {
-        return true;
-    }
-    if (!remainder.starts_with('.') || remainder.size() == 1) {
-        return false;
-    }
-    const auto method = remainder.substr(1);
-    for (const auto name : methodNames) {
-        if (method == name) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool ShouldAttachRootBridge(std::string_view path) noexcept {
     return path == "root1";
 }
@@ -321,6 +284,10 @@ MovieRootRouteState::MovieRootRouteState(
           targetKind,
           scaleformConfig} {}
 
+bool MovieRootRouteState::AttachCallTo(void* movieRoot, ScaleformValue& object) noexcept {
+    return attachments_.AttachResolved(movieRoot, object).ready;
+}
+
 void MovieRootRouteState::ForgetMovieRoot(void* movieRoot) noexcept {
     attachments_.ForgetMovieRoot(movieRoot);
     destroyedMovieRoots_.fetch_add(1, std::memory_order_release);
@@ -490,12 +457,9 @@ bool MovieRootRouteState::Route(
 
     const bool directCall = routing::IsDirectCallAlias(requestedPath);
     const bool directStorage = routing::IsModStorageAlias(requestedPath);
-    const bool directChatInterface =
-        routing::IsChatInterfaceAlias(requestedPath);
     const bool directProtoSync = routing::IsProtoSyncAlias(requestedPath);
     const bool objectAlias = routing::IsObjectAlias(requestedPath);
-    if (!directCall && !directStorage && !directChatInterface &&
-        !directProtoSync && !objectAlias) {
+    if (!directCall && !directStorage && !directProtoSync && !objectAlias) {
         return originalResult;
     }
 
@@ -504,69 +468,6 @@ bool MovieRootRouteState::Route(
         original,
         api_,
         functionHandler_.get()};
-    if (directChatInterface) {
-        constexpr std::string_view interfaceSuffix = ".chatInterface";
-        const auto interfaceOffset = requestedPath.rfind(interfaceSuffix);
-        std::array<char, 4096> codeObjectPath{};
-        std::copy_n(
-            requestedPath.data(),
-            interfaceOffset,
-            codeObjectPath.data());
-
-        ScaleformValue codeObject{};
-        const bool codeObjectReadable = original(
-            movieRoot, &codeObject, codeObjectPath.data(), 0U);
-        const bool codeObjectFound =
-            IsObjectReadback(codeObjectReadable, codeObject);
-        const bool attached = codeObjectFound &&
-            attachments_.AttachChatInterface(movieRoot, codeObject);
-        ReleaseValue(context, codeObject);
-        if (originalResult) {
-            return true;
-        }
-        if (!attached) {
-            return false;
-        }
-        if (original(movieRoot, outValue, path, callerR9Scratch)) {
-            return true;
-        }
-
-        constexpr std::string_view canonicalCodeObject{
-            "root1.__SFCodeObj"};
-        if (std::string_view{codeObjectPath.data()} == canonicalCodeObject) {
-            return false;
-        }
-        ScaleformValue canonical{};
-        const bool canonicalReadable = original(
-            movieRoot,
-            &canonical,
-            canonicalCodeObject.data(),
-            0U);
-        const bool canonicalFound =
-            IsObjectReadback(canonicalReadable, canonical);
-        const bool canonicalAttached = canonicalFound &&
-            attachments_.AttachChatInterface(movieRoot, canonical);
-        ReleaseValue(context, canonical);
-        if (!canonicalAttached) {
-            return false;
-        }
-        std::array<char, 4096> canonicalPath{};
-        const auto suffix = requestedPath.substr(interfaceOffset);
-        std::copy(
-            canonicalCodeObject.begin(),
-            canonicalCodeObject.end(),
-            canonicalPath.begin());
-        std::copy(
-            suffix.begin(),
-            suffix.end(),
-            canonicalPath.begin() + canonicalCodeObject.size());
-        return original(
-            movieRoot,
-            outValue,
-            canonicalPath.data(),
-            0U);
-    }
-
     if (directCall) {
         if (originalResult && attachments_.IsAuthoritativeCall(movieRoot, *outValue)) {
             return true;

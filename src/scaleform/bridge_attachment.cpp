@@ -1,7 +1,7 @@
 #include "scaleform/bridge_attachment.hpp"
 
+#include "api/events.hpp"
 #include "api/mod_storage.hpp"
-#include "chat/chat_interface.hpp"
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
 #include "scaleform/native_handler.hpp"
@@ -77,7 +77,9 @@ thread_local ReadyBridge lastReadyBridge{};
     if (createFunction == nullptr || handler == nullptr) {
         return false;
     }
-    createFunction(context.movieRoot, &outFunction, handler, nullptr);
+    // createFunction(context.movieRoot, &outFunction, handler, nullptr);
+    // comes back as FunctionParams::userData
+    createFunction(context.movieRoot, &outFunction, handler, context.movieRoot);
     if (IsCreatedObjectValue(outFunction)) {
         return true;
     }
@@ -261,31 +263,6 @@ template <typename Attach>
         });
 }
 
-[[nodiscard]] bool AttachChatInterfaceObject(
-    MovieRootContext& context,
-    ScaleformValue& codeObject) noexcept {
-    if (!chat::IsChatInterfaceAvailable()) {
-        return false;
-    }
-    return AttachObjectMember(
-        context,
-        codeObject,
-        "chatInterface",
-        [&context](ScaleformValue& chatInterface) {
-            for (const auto& member :
-                 chat::GlobalChatInterfaceFunctions().Members()) {
-                if (!AttachMissingFunction(
-                        context,
-                        chatInterface,
-                        member.name,
-                        member.functionHandler)) {
-                    return false;
-                }
-            }
-            return true;
-        });
-}
-
 [[nodiscard]] BridgeAttachmentResult AttachBridgeMembers(
     MovieRootContext& context,
     ScaleformValue& bridge,
@@ -313,10 +290,7 @@ template <typename Attach>
 
     if (alreadyAuthoritative) {
         result.attachment.call = knownAttachment->call;
-        result.attachment.chatReady = knownAttachment->chatReady;
-        if (knownAttachment->membersReady &&
-            (!chat::IsChatInterfaceAvailable() ||
-             knownAttachment->chatReady)) {
+        if (knownAttachment->membersReady) {
             result.attachment.membersReady = true;
             result.ready = true;
             return result;
@@ -351,16 +325,19 @@ template <typename Attach>
     }
 
     const bool versionReady = AttachVersion(context, bridge, targetKind);
-    const bool storageReady = versionReady &&
+    const bool callAsObjectReady = versionReady && AttachMissingFunction(
+        context, bridge, "callAsObject", CallAsObjectHandler().AsScaleformHandler());
+    bool eventsReady = callAsObjectReady;
+    for (const auto& function : events::Functions()) {
+        eventsReady = eventsReady &&
+            AttachMissingFunction(context, bridge, function.name, function.handler);
+    }
+    // const bool storageReady = callAsObjectReady &&
+    const bool storageReady = eventsReady &&
         AttachModStorage(context, bridge);
     const bool protoSyncReady = storageReady &&
         AttachProtoSync(context, bridge);
     result.attachment.membersReady = versionReady && storageReady && protoSyncReady;
-    if (result.attachment.membersReady &&
-        chat::IsChatInterfaceAvailable()) {
-        result.attachment.chatReady =
-            AttachChatInterfaceObject(context, bridge);
-    }
     result.ready = result.attachment.membersReady;
     return result;
 }
@@ -590,8 +567,7 @@ bool BridgeAttachmentService::ReadKnownReadyBridge(
     }
     const auto bridgeInfo = InspectScaleformValue(bridge);
     if (NativeCallIdentity{bridgeInfo.objectInterface, bridgeInfo.data} !=
-            known.bridge ||
-        (chat::IsChatInterfaceAvailable() && !known.attachment.chatReady)) {
+            known.bridge) {
         return false;
     }
 
@@ -645,17 +621,6 @@ BridgeAttachmentResult BridgeAttachmentService::AttachResolved(
             result.attachment};
     }
     return result;
-}
-
-bool BridgeAttachmentService::AttachChatInterface(
-    void* movieRoot,
-    ScaleformValue& codeObject) noexcept {
-    std::unique_lock lock{mutex_, std::try_to_lock};
-    if (!lock.owns_lock() || movieRoot == nullptr) {
-        return false;
-    }
-    auto context = Context(movieRoot);
-    return AttachChatInterfaceObject(context, codeObject);
 }
 
 bool BridgeAttachmentService::IsAuthoritativeCall(

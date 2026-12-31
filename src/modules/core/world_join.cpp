@@ -1,6 +1,8 @@
 #include "modules/core/world_join.hpp"
 
 #include "api/scaleform_movie_interface.hpp"
+#include "api/ui_events.hpp"
+#include "datamanager/server_info.hpp"
 #include "modules/core/address_resolve.hpp"
 #include "platform/diagnostics.hpp"
 #include "plugins/plugins.hpp"
@@ -13,19 +15,25 @@
 #include <atomic>
 #include <charconv>
 #include <cstdint>
+#include <string>
 
 namespace sf::modules {
 namespace {
 
 // 0x1414F56F0 on Steam 1.7.28.16, same arguments the server list ends up with.
 using StartJoinFn = void(__fastcall*)(void* model, void* character, std::int32_t action,
-    std::uint32_t worldType, bool, bool, std::uint64_t worldId, std::uint8_t worldRegion);
+    std::uint32_t worldType, bool, bool ignoreTeam, std::uint64_t worldId, std::uint8_t worldRegion);
 constexpr std::int32_t kJoinByWorldId = 4;
 
 StartJoinFn startJoin{};
 const std::uintptr_t* modelGlobal{};
 std::uintptr_t modelVtable{};
 std::uintptr_t joinedWorldOffset{};
+
+// 0x1419965D0 on Steam. Only sets a flag, the main loop leaves on its next pass.
+using QuitToMenuFn = void(__fastcall*)(void* session);
+QuitToMenuFn quitToMenu{};
+const std::uintptr_t* sessionGlobal{};
 
 std::atomic<bool> hudLoaded{};
 std::atomic<bool> mainMenuLoaded{};
@@ -63,7 +71,19 @@ void EndRequest(bool sent) noexcept {
     ::ReleaseSRWLockExclusive(&requestLock);
 }
 
-[[nodiscard]] bool StartJoin(const JoinRequest& pending) noexcept {
+// a team leader lands in any world with room, so quit the team first. Nothing personal
+[[nodiscard]] bool LeaveTeam(xscal::Movie& movie) noexcept {
+    const std::uint64_t accountId = datamanager::ReadTeamAccountId();
+    if (accountId == 0)
+        return false;
+    std::string json;
+    const bool left = BuildLeaveTeamEventJson(accountId, json) &&
+        SendUiEvent(movieapi::MovieRootOf(movie.identity()), json) == UiEventResult::Sent;
+    DiagnosticLog(left ? "xScal Server.Join: left the team" : "xScal Server.Join: could not leave the team");
+    return true;
+}
+
+[[nodiscard]] bool StartJoin(const JoinRequest& pending, bool ignoreTeam) noexcept {
     __try {
         const std::uintptr_t model = *modelGlobal;
         if (model == 0 || *reinterpret_cast<const std::uintptr_t*>(model) != modelVtable)
@@ -73,11 +93,30 @@ void EndRequest(bool sent) noexcept {
         if (*lastPicked == pending.worldId)
             *lastPicked = 0;
         startJoin(reinterpret_cast<void*>(model), nullptr, kJoinByWorldId,
-            pending.worldType, false, false, pending.worldId, pending.worldRegion);
+            pending.worldType, false, ignoreTeam, pending.worldId, pending.worldRegion);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+[[nodiscard]] bool QuitToMenu() noexcept {
+    __try {
+        const std::uintptr_t session = *sessionGlobal;
+        if (session == 0)
+            return false;
+        quitToMenu(reinterpret_cast<void*>(session));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Call with requestLock held.
+[[nodiscard]] bool IsJoinPendingLocked(std::uint64_t now) noexcept {
+    const bool waiting = hasRequest && now - request.requestedAt <= kRequestLifetimeMs;
+    const bool justSent = sentAt != 0 && now - sentAt < kSentDelayMs;
+    return waiting || justSent;
 }
 
 // The game joins from the movie's thread, so we wait for a frame too.
@@ -96,12 +135,13 @@ public:
             loaded_.store(false);
     }
 
-    void onFrame(xscal::Movie&) override {
+    void onFrame(xscal::Movie& movie) override {
         JoinRequest pending;
         if (!ReadRequest(pending))
             return;
         const bool expired = ::GetTickCount64() - pending.requestedAt > kRequestLifetimeMs;
-        const bool sent = !expired && StartJoin(pending);
+        // const bool sent = !expired && StartJoin(pending);
+        const bool sent = !expired && StartJoin(pending, LeaveTeam(movie));
         EndRequest(sent);
         DiagnosticLogFormat("xScal Server.Join: %s, type %u, region %u",
             sent ? "joining" : expired ? "too late to join" : "could not join",
@@ -146,9 +186,9 @@ WorldJoinResult RequestWorldJoin(
     const std::uint64_t now = ::GetTickCount64();
     WorldJoinResult result = WorldJoinResult::Busy;
     ::AcquireSRWLockExclusive(&requestLock);
-    const bool waiting = hasRequest && now - request.requestedAt <= kRequestLifetimeMs;
-    const bool justSent = sentAt != 0 && now - sentAt < kSentDelayMs;
-    if (!waiting && !justSent) {
+    // const bool waiting = hasRequest && now - request.requestedAt <= kRequestLifetimeMs;
+    // const bool justSent = sentAt != 0 && now - sentAt < kSentDelayMs;
+    if (!IsJoinPendingLocked(now)) {
         request = {worldId, worldType, worldRegion.value_or(server.worldRegion), now};
         hasRequest = true;
         result = WorldJoinResult::Queued;
@@ -157,8 +197,35 @@ WorldJoinResult RequestWorldJoin(
     return result;
 }
 
+bool IsWorldJoinPending() noexcept {
+    ::AcquireSRWLockShared(&requestLock);
+    const bool pending = IsJoinPendingLocked(::GetTickCount64());
+    ::ReleaseSRWLockShared(&requestLock);
+    return pending;
+}
+
+bool CanLeaveWorld() noexcept {
+    return quitToMenu != nullptr;
+}
+
+bool RequestWorldLeave() noexcept {
+    const bool leaving = quitToMenu != nullptr && QuitToMenu();
+    DiagnosticLog(leaving ? "xScal Server.Leave: leaving" : "xScal Server.Leave: could not leave");
+    return leaving;
+}
+
 void InstallWorldJoin() noexcept {
     const XScalAddressLibraryV1* const library = plugins::AddressLibrary();
+    std::uintptr_t quit{};
+    std::uintptr_t session{};
+    if (library != nullptr &&
+        ResolveAddressValue(*library, XSCAL_ADDRESS_WORLD_SESSION_QUIT_TO_MENU, quit) &&
+        ResolveAddressValue(*library, XSCAL_ADDRESS_WORLD_SESSION_GLOBAL, session)) {
+        sessionGlobal = reinterpret_cast<const std::uintptr_t*>(session);
+        quitToMenu = reinterpret_cast<QuitToMenuFn>(quit);
+    } else {
+        DiagnosticLog("xScal Server.Leave: no Address Library records for this game build");
+    }
     std::uintptr_t start{};
     std::uintptr_t global{};
     std::uint64_t offset{};

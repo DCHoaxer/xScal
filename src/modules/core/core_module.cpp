@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <string_view>
 
 namespace sf::modules {
 namespace {
@@ -52,10 +53,25 @@ constexpr double kFieldHeight = 22.0;
 // 1.5 at 1920x1080, so this draws the text at the mockup's size there.
 constexpr double kBlockScale = 2.0 / 3.0;
 
+// False while the SWF's name is not known yet.
+[[nodiscard]] bool IsOtherMenu(const MovieRootContext& context) noexcept {
+    XScalMovie handle{&context};
+    const std::string_view url = xscal::Movie{movieapi::Interface(), &handle}.url();
+    if (url.empty()) {
+        return false;
+    }
+    const std::string_view fileName = url.substr(url.find_last_of("/\\") + 1);
+    constexpr std::string_view kMainMenu = "mainmenu.swf";
+    return !std::equal(fileName.begin(), fileName.end(), kMainMenu.begin(), kMainMenu.end(),
+        [](char left, char right) {
+            return (left >= 'A' && left <= 'Z' ? static_cast<char>(left - 'A' + 'a') : left) == right;
+        });
+}
+
 }  // namespace
 
 void CoreModule::Update(const MovieRootContext& context) noexcept {
-    if (!versionTextAdded_) {
+    if (!versionTextDone_) {
         // Menu children may appear after the first batch of variable lookups.
         constexpr std::uint8_t initialAttempts = 32;
         constexpr std::uint8_t retryInterval = 64;
@@ -65,7 +81,8 @@ void CoreModule::Update(const MovieRootContext& context) noexcept {
             if (attempt > initialAttempts) {
                 versionTextAttempts_ = initialAttempts;
             }
-            versionTextAdded_ = AddVersionText(context);
+            // versionTextAdded_ = AddVersionText(context);
+            versionTextDone_ = IsOtherMenu(context) || AddVersionText(context);
         }
     }
 }

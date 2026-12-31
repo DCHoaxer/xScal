@@ -1,11 +1,13 @@
 #include "datamanager/pip_boy_status_snapshot.hpp"
 
 #include "common/json.hpp"
+#include "datamanager/change_counter.hpp"
 #include "platform/native_access.hpp"
 
 #include <Windows.h>
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
@@ -566,6 +568,49 @@ bool ReadPipBoyStatus(
     }
 
     status = result;
+    return true;
+}
+
+bool ReadPipBoyStatusKey(
+    const ResolvedPipBoyStatusRuntime& runtime,
+    std::uint64_t& key) noexcept {
+    const auto& reader = runtime.reader;
+    const auto& layout = runtime.layout;
+    std::uintptr_t owner{};
+    if (!ReadLocalPlayerActorValueOwner(reader, owner)) {
+        return false;
+    }
+    std::uint64_t hash = AddToHash(kHashStart, owner);
+    const auto add = [&](std::size_t registryOffset, std::uint32_t formId, bool isShownAsInteger) {
+        float value{};
+        std::int32_t integer{};
+        if (!ReadCurrentRegisteredValue(reader, owner, registryOffset, formId, value) ||
+            (isShownAsInteger && !TruncateToInt32(value, integer))) {
+            return false;
+        }
+        hash = AddToHash(
+            hash, isShownAsInteger ? static_cast<std::uint32_t>(integer) : std::bit_cast<std::uint32_t>(value));
+        return true;
+    };
+    if (!add(layout.healthRegistryOffset, kHealthFormId, false) ||
+        !add(layout.radHealthMaxRegistryOffset, kRadHealthMaxFormId, false) ||
+        !add(layout.actionPointsRegistryOffset, kActionPointsFormId, true) ||
+        !add(layout.radsRegistryOffset, kRadsFormId, false) ||
+        !add(layout.foodRegistryOffset, kFoodFormId, false) ||
+        !add(layout.waterRegistryOffset, kWaterFormId, false)) {
+        return false;
+    }
+    for (std::size_t index = 0; index < kLimbFormIds.size(); ++index) {
+        if (!add(layout.limbConditionRegistryOffsets[index], kLimbFormIds[index], false)) {
+            return false;
+        }
+    }
+    bool isLightOn{};
+    if (!CallIsPipBoyLightOn(
+            runtime.isPipBoyLightOn, owner - reader.layout.actorValueOwnerOffset, isLightOn)) {
+        return false;
+    }
+    key = AddToHash(hash, isLightOn ? 1 : 0);
     return true;
 }
 

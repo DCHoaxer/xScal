@@ -19,11 +19,11 @@ constexpr std::size_t kMaximumIniSize = 64 * 1024;
 enum class IniSection {
     None,
     AddressLibrary,
-    Chat,
     ProtoSync,
     Scaleform,
     XScalPriority,
     PerfPanel,
+    Console,
 };
 
 struct IniSectionName final {
@@ -33,11 +33,11 @@ struct IniSectionName final {
 
 constexpr std::array kIniSectionNames{
     IniSectionName{IniSection::AddressLibrary, "AddressLibrary"},
-    IniSectionName{IniSection::Chat, "Chat"},
     IniSectionName{IniSection::ProtoSync, "ProtoSync"},
     IniSectionName{IniSection::Scaleform, "Scaleform"},
     IniSectionName{IniSection::XScalPriority, "xScalPriority"},
     IniSectionName{IniSection::PerfPanel, "PerfPanel"},
+    IniSectionName{IniSection::Console, "Console"},
 };
 
 [[nodiscard]] constexpr bool IsSpace(char character) noexcept {
@@ -100,7 +100,7 @@ constexpr std::array kIniSectionNames{
     return false;
 }
 
-[[nodiscard]] bool ReadMinimumLogicalProcessors(
+[[nodiscard]] bool ReadNumber(
     std::string_view value,
     std::uint32_t& result) noexcept {
     std::uint32_t parsed{};
@@ -124,27 +124,6 @@ void LogInvalidSetting(
         name.data());
 }
 
-[[nodiscard]] bool ApplyChatSetting(
-    std::string_view name,
-    std::string_view value,
-    ChatConfig& config) noexcept {
-    if (EqualsIgnoreCase(name, "enabled")) {
-        return ReadBoolean(value, config.enabled);
-    }
-    if (EqualsIgnoreCase(name, "relayEndpoint")) {
-        if (value.empty() || value.find('\0') != std::string_view::npos ||
-            value.size() >= sizeof(config.relayEndpoint)) {
-            return false;
-        }
-        std::fill_n(
-            config.relayEndpoint, sizeof(config.relayEndpoint), '\0');
-        std::copy(
-            value.begin(), value.end(), config.relayEndpoint);
-        return true;
-    }
-    return false;
-}
-
 [[nodiscard]] bool ApplyXScalPrioritySetting(
     std::string_view name,
     std::string_view value,
@@ -165,7 +144,7 @@ void LogInvalidSetting(
         return ReadBoolean(value, config.oneLogicalProcessorPerCore);
     }
     if (EqualsIgnoreCase(name, "minimumLogicalProcessors")) {
-        return ReadMinimumLogicalProcessors(
+        return ReadNumber(
             value, config.minimumLogicalProcessors);
     }
 
@@ -213,6 +192,18 @@ void LogInvalidSetting(
     }
     if (EqualsIgnoreCase(name, "overlay")) {
         return ReadBoolean(value, config.overlay);
+    }
+    if (EqualsIgnoreCase(name, "overlayTimings")) {
+        return ReadBoolean(value, config.overlayTimings);
+    }
+    if (EqualsIgnoreCase(name, "overlayCorner")) {
+        return ReadPerfPanelCorner(value, config.overlayCorner);
+    }
+    if (EqualsIgnoreCase(name, "overlayX")) {
+        return ReadNumber(value, config.overlayX);
+    }
+    if (EqualsIgnoreCase(name, "overlayY")) {
+        return ReadNumber(value, config.overlayY);
     }
     return false;
 }
@@ -280,16 +271,26 @@ void LogInvalidSetting(
 
 }
 
+constexpr std::array<std::pair<std::string_view, PerfPanelCorner>, 4> kCornerNames{{
+    {"topLeft", PerfPanelCorner::TopLeft},
+    {"topRight", PerfPanelCorner::TopRight},
+    {"bottomLeft", PerfPanelCorner::BottomLeft},
+    {"bottomRight", PerfPanelCorner::BottomRight},
+}};
+
+std::string_view PerfPanelCornerName(PerfPanelCorner corner) noexcept {
+    for (const auto& [name, candidate] : kCornerNames) {
+        if (candidate == corner) {
+            return name;
+        }
+    }
+    return kCornerNames[0].first;
+}
+
 bool ReadPerfPanelCorner(
     std::string_view value,
     PerfPanelCorner& corner) noexcept {
-    constexpr std::array<std::pair<std::string_view, PerfPanelCorner>, 4> names{{
-        {"topLeft", PerfPanelCorner::TopLeft},
-        {"topRight", PerfPanelCorner::TopRight},
-        {"bottomLeft", PerfPanelCorner::BottomLeft},
-        {"bottomRight", PerfPanelCorner::BottomRight},
-    }};
-    for (const auto& [name, candidate] : names) {
+    for (const auto& [name, candidate] : kCornerNames) {
         if (EqualsIgnoreCase(value, name)) {
             corner = candidate;
             return true;
@@ -368,8 +369,6 @@ bool ApplyXScalIni(
             if (section == IniSection::AddressLibrary) {
                 applied = ApplyAddressLibrarySetting(
                     name, value, config.addressLibrary);
-            } else if (section == IniSection::Chat) {
-                applied = ApplyChatSetting(name, value, config.chat);
             } else if (section == IniSection::ProtoSync) {
                 applied = EqualsIgnoreCase(name, "enabled") &&
                     ReadBoolean(value, config.protoSync.enabled);
@@ -379,6 +378,9 @@ bool ApplyXScalIni(
             } else if (section == IniSection::PerfPanel) {
                 applied = ApplyPerfPanelSetting(
                     name, value, config.perfPanel);
+            } else if (section == IniSection::Console) {
+                applied = EqualsIgnoreCase(name, "enabled") &&
+                    ReadBoolean(value, config.console.enabled);
             } else {
                 applied = ApplyXScalPrioritySetting(
                     name, value, config.xscalPriority);
@@ -439,8 +441,8 @@ namespace {
 
 }  // namespace
 
-std::string WithPerfPanelOverlay(std::string_view text, bool on) {
-    const std::string setting = on ? "overlay=true" : "overlay=false";
+std::string WithPerfPanelSetting(std::string_view text, std::string_view name, std::string_view value) {
+    const std::string setting = std::string(name) + "=" + std::string(value);
     const std::string_view newline = text.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
     std::string out;
     out.reserve(text.size() + setting.size() + 16);
@@ -459,7 +461,7 @@ std::string WithPerfPanelOverlay(std::string_view text, bool on) {
             if (inSection && !written) {
                 if (out.back() != '\n')
                     out += newline;
-                // The new line goes right under the heading; an overlay line
+                // The new line goes right under the heading; an old line
                 // further down in the section is dropped below.
                 out += setting;
                 out += newline;
@@ -470,7 +472,7 @@ std::string WithPerfPanelOverlay(std::string_view text, bool on) {
         if (inSection) {
             const std::size_t equals = trimmed.find('=');
             if (equals != std::string_view::npos &&
-                EqualsIgnoreCase(TrimmedLine(trimmed.substr(0, equals)), "overlay")) {
+                EqualsIgnoreCase(TrimmedLine(trimmed.substr(0, equals)), name)) {
                 continue;
             }
         }
@@ -487,7 +489,7 @@ std::string WithPerfPanelOverlay(std::string_view text, bool on) {
     return out;
 }
 
-bool SavePerfPanelOverlay(bool on) noexcept {
+bool SavePerfPanelSetting(std::string_view name, std::string_view value) noexcept {
     platform::ExecutableRelativePath path;
     if (!platform::ResolveExecutableRelativePath(L"xscal.ini", path)) {
         return false;
@@ -497,11 +499,11 @@ bool SavePerfPanelOverlay(bool on) noexcept {
         // A missing ini is made with only the new section.
         if (!platform::ReadBoundedFile(path, kMaximumIniSize, contents) &&
             platform::QueryFilePresence(path) != platform::FilePresence::Missing) {
-            DiagnosticLog("xScal config: could not read xscal.ini to save the overlay");
+            DiagnosticLog("xScal config: could not read xscal.ini to save a panel setting");
             return false;
         }
-        if (!platform::WriteFileAtomically(path, WithPerfPanelOverlay(contents, on))) {
-            DiagnosticLog("xScal config: could not save the overlay to xscal.ini");
+        if (!platform::WriteFileAtomically(path, WithPerfPanelSetting(contents, name, value))) {
+            DiagnosticLog("xScal config: could not save a panel setting to xscal.ini");
             return false;
         }
     } catch (...) {

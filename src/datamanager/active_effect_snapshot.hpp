@@ -32,6 +32,18 @@ struct ResolvedNativeActiveEffectRuntime final {
     const ResolvedNativeActiveEffectRuntime& runtime,
     std::uintptr_t& sourcePlayer) noexcept;
 
+enum class ActiveEffectListStatus {
+    Read,
+    // A game thread is changing the list.
+    Busy,
+    Unavailable,
+};
+
+// A number for the effects in the local player's list, without looking into them.
+[[nodiscard]] ActiveEffectListStatus ReadNativeActiveEffectListKey(
+    const ResolvedNativeActiveEffectRuntime& runtime,
+    std::uint64_t& key) noexcept;
+
 // Builds {"EffectsA":[...]} from the local player's active effects.
 [[nodiscard]] bool BuildNativeActiveEffectJsonSnapshot(
     platform::VirtualQueryFn virtualQuery,

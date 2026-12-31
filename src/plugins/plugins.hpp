@@ -47,6 +47,14 @@ void InstallStartupWait(HMODULE executable) noexcept;
 // Accepted DLLs and their callbacks remain resident until process exit.
 void Load() noexcept;
 
+// Adds a plugin from Plugins.GetList to disabled.txt. It stays loaded until the
+// game closes. False when the file could not be written.
+[[nodiscard]] bool TurnOffPlugin(const wchar_t* fileName) noexcept;
+
+// xScal stops calling this plugin until the game closes. Its own threads and
+// hooks go on. Call it from one thread at a time.
+void CutOffPlugin(HMODULE library) noexcept;
+
 [[nodiscard]] std::size_t ModuleCount() noexcept;
 // Name of the active module at this position, or nullptr past the last one.
 [[nodiscard]] const char* ActiveModuleName(std::size_t index) noexcept;

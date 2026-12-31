@@ -11,6 +11,7 @@ constexpr std::size_t kMaximumNameLength = 60;
 constexpr std::size_t kMaximumAuthorLength = 60;
 // More text does not fit next to the picture.
 constexpr std::size_t kMaximumDescriptionLength = 200;
+constexpr std::size_t kMaximumVersionLength = 20;
 constexpr std::size_t kMaximumPictureSize = 1024 * 1024;
 constexpr std::size_t kMaximumMusicSize = 5 * 1024 * 1024;
 constexpr std::uint32_t kMinimumPictureWidth = 320;
@@ -44,6 +45,14 @@ bool IsTextValid(std::span<const std::uint8_t> text, std::size_t maximumLength) 
     return length != 0 && length <= maximumLength;
 }
 
+bool IsVersionValid(std::span<const std::uint8_t> version) noexcept {
+    return version.size() <= kMaximumVersionLength &&
+        std::all_of(version.begin(), version.end(), [](std::uint8_t c) {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                c == '.' || c == '_' || c == '+' || c == '-';
+        });
+}
+
 std::uint32_t ReadBigEndian(const std::uint8_t* bytes) noexcept {
     return static_cast<std::uint32_t>(bytes[0]) << 24 | static_cast<std::uint32_t>(bytes[1]) << 16 |
         static_cast<std::uint32_t>(bytes[2]) << 8 | bytes[3];
@@ -72,7 +81,8 @@ struct GameTrack {
     std::string_view path;
 };
 
-// The game's main menu themes. The season themes are numbered files and need no table.
+// Short names for MUSIC in xscal_add_plugin, from before xscal::Music took a path. Signed plugins
+// still use them.
 constexpr GameTrack kGameTracks[] = {
     {"main_theme", "Special\\MUS_MainTheme.xwm"},
     {"main_menu", "76\\Special\\MUS_76_Special_MainMenu_MainTheme.xwm"},
@@ -94,6 +104,24 @@ constexpr GameTrack kGameTracks[] = {
     {"takeovers", "Special\\MUS_Special_MainMenu_Takeovers.xwm"},
 };
 constexpr int kLastSeason = 27;
+
+// A path as in xscal::Music, with backslashes: Music\76\Raid\01\track.xwm. Whether the game has the file
+// is only known in the game.
+bool IsGameMusicPath(std::string_view path) noexcept {
+    constexpr std::string_view kFolder = "music\\";
+    constexpr std::string_view kExtension = ".xwm";
+    constexpr std::size_t kMaximumPathLength = 200;
+    const auto equals = [](std::string_view text, std::string_view lower) {
+        return std::equal(text.begin(), text.end(), lower.begin(), lower.end(), [](char left, char right) {
+            return (left >= 'A' && left <= 'Z' ? static_cast<char>(left - 'A' + 'a') : left) == right;
+        });
+    };
+    return path.size() > kFolder.size() + kExtension.size() && path.size() <= kMaximumPathLength &&
+        equals(path.substr(0, kFolder.size()), kFolder) &&
+        equals(path.substr(path.size() - kExtension.size()), kExtension) &&
+        path.find("..") == std::string_view::npos &&
+        std::all_of(path.begin(), path.end(), [](char c) { return c >= ' ' && c <= '~' && c != '/' && c != ':'; });
+}
 
 std::string_view ToView(std::span<const std::uint8_t> text) noexcept {
     return {reinterpret_cast<const char*>(text.data()), text.size()};
@@ -117,6 +145,7 @@ std::string ToString(std::span<const std::uint8_t> text) {
 }  // namespace
 
 std::string FindGameTrack(std::string_view name) {
+    if (IsGameMusicPath(name)) return "Data\\" + std::string{name};
     constexpr std::string_view kSeason = "season_";
     if (name.size() == kSeason.size() + 2 && name.starts_with(kSeason)) {
         const char tens = name[kSeason.size()];
@@ -150,12 +179,15 @@ const char* ReadPluginInfo(
         return "the plugin author must be 1 to 60 characters of UTF-8";
     if (!IsTextValid(description, kMaximumDescriptionLength))
         return "the plugin description must be 1 to 200 characters of UTF-8";
+    const auto version = FindResourceBytes(module, L"XSCAL_VERSION");
+    if (!IsVersionValid(version))
+        return "the plugin version must be 1 to 20 letters, digits, '.', '_', '+' or '-'";
     if (const char* problem = FindPictureProblem(pictureBytes)) return problem;
     const auto musicBytes = FindResourceBytes(module, L"XSCAL_MUSIC");
     if (!musicBytes.empty()) {
         if (const char* problem = FindMusicProblem(musicBytes)) return problem;
     }
-    info = {ToString(name), ToString(author), ToString(description)};
+    info = {ToString(name), ToString(author), ToString(description), ToString(version)};
     picture = pictureBytes;
     music = musicBytes;
     return nullptr;

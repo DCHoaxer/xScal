@@ -90,6 +90,13 @@ const char* pluginTrackPath(std::string_view pluginFile) {
     return gameTracks.insert(std::move(gameTrack)).first->c_str();
 }
 
+bool isSeasonTheme(std::string_view path) noexcept {
+    constexpr std::string_view kFolder = "\\challengepass\\";
+    return std::search(path.begin(), path.end(), kFolder.begin(), kFolder.end(), [](char left, char right) {
+        return (left >= 'A' && left <= 'Z' ? static_cast<char>(left - 'A' + 'a') : left) == right;
+    }) != path.end();
+}
+
 std::uintptr_t ripTarget(const std::uint8_t* displacement) noexcept {
     std::int32_t offset{};
     std::memcpy(&offset, displacement, sizeof(offset));
@@ -194,7 +201,7 @@ void playPath(const char* path) noexcept {
         replacedPath = *addresses.mainMenuMusicPath;
     }
     *addresses.mainMenuMusicPath = path != nullptr ? path : replacedPath;
-    removeAttenuation(path != nullptr && std::strstr(path, "ChallengePass") != nullptr);
+    removeAttenuation(path != nullptr && isSeasonTheme(path));
     // Stop keeps the handle's sound ID. Once the audio thread has removed the sound, the menu's
     // per-frame update sees the handle idle and starts the new path on it.
     addresses.stopSound(addresses.mainMenuMusicHandle);

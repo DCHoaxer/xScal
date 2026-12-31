@@ -15,6 +15,8 @@ struct PluginInfo {
     std::string name;
     std::string author;
     std::string description;
+    // Empty when the plugin has none.
+    std::string version;
 };
 
 // Reads the info resources of a DLL loaded normally or as a data file. picture gets the PNG bytes
@@ -24,8 +26,8 @@ struct PluginInfo {
     HMODULE module, PluginInfo& info, std::span<const std::uint8_t>& picture,
     std::span<const std::uint8_t>& music);
 
-// Path of a game track that MUSIC can name, such as "season_06" or "wastelanders", in the form
-// sMainMenuMusic takes. Empty for any other text.
+// Track path the way sMainMenuMusic wants it. name is Music\76\track.xwm or an old short
+// name like "season_06", empty for anything else.
 [[nodiscard]] std::string FindGameTrack(std::string_view name);
 
 }  // namespace sf::plugins

@@ -25,6 +25,8 @@ public:
     [[nodiscard]] bool UnsuppressAnalog(std::uint32_t userIndex) noexcept;
     [[nodiscard]] bool IsAnalogSuppressed(
         std::uint32_t userIndex) const noexcept;
+    // buttons still held when this is turned off stay hidden until released
+    void SetAllHidden(bool hidden) noexcept;
     void Clear() noexcept;
     void Reset() noexcept;
     void Filter(std::uint32_t userIndex, XINPUT_STATE& state) noexcept;
@@ -59,6 +61,7 @@ private:
 
     std::array<std::atomic<std::uint32_t>, kGamepadCount> masks_{};
     std::array<std::atomic<bool>, kGamepadCount> analogSuppressed_{};
+    std::atomic<bool> allHidden_{};
 };
 
 }

@@ -13,6 +13,8 @@ namespace sf::modules {
 void StartLoadingScreenChanges(
     const config::LoadingScreenProfile& profile, std::uintptr_t moduleBase) noexcept;
 
+[[nodiscard]] std::uint32_t FinishedLoadCount() noexcept;
+
 // The checks and one pass of the thread's loop, for tests. The check returns
 // true when the fade and the wait both match.
 [[nodiscard]] bool CheckLoadingScreenForTest(

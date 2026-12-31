@@ -26,6 +26,14 @@ enum class WorldJoinResult {
     std::optional<std::uint8_t> worldRegion,
     bool rejoin) noexcept;
 
+// Any thread. True when a join is queued or was sent a moment ago.
+[[nodiscard]] bool IsWorldJoinPending() noexcept;
+
+[[nodiscard]] bool CanLeaveWorld() noexcept;
+
+// Any thread. Quits to the main menu, check that the player is in a world first.
+[[nodiscard]] bool RequestWorldLeave() noexcept;
+
 void InstallWorldJoin() noexcept;
 
 }  // namespace sf::modules

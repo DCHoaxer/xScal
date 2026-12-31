@@ -1,11 +1,22 @@
 #include "modules/core/perf_panel.hpp"
 
+#include "api/events.hpp"
 #include "config/config.h"
 #include "config/target_profile.hpp"
+#include "input/hotkey_table.hpp"
 #include "input/input_state.hpp"
+#include "input/xinput_hook.hpp"
+#include "modules/console/console.hpp"
 #include "modules/core/frame_timing.hpp"
+#include "modules/core/gpu_load.hpp"
+#include "modules/core/ba2_mod_list.hpp"
 #include "modules/core/ba2_mod_switch.hpp"
+#include "modules/core/call_timing.hpp"
+#include "modules/core/hotkey_page.hpp"
+#include "modules/core/hud_mod_list.hpp"
+#include "modules/core/hud_mod_loader.hpp"
 #include "modules/core/hud_mod_reload.hpp"
+#include "modules/core/loading_screen.hpp"
 #include "modules/core/memory_counters.hpp"
 #include "modules/core/perf_panel_blend.hpp"
 #include "modules/core/perf_panel_paint.hpp"
@@ -20,15 +31,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sf::modules {
@@ -48,6 +63,11 @@ constexpr std::size_t kFrameBufferSize = 1023;
 constexpr std::string_view kFrameGenerationModule = "fallout76_dlss_frame_gen";
 // The XSCAL tab's own row, listed before the Frame Generation options.
 constexpr char kOverlayOptionId[] = "xScal.Overlay";
+constexpr char kOverlayTimingsOptionId[] = "xScal.OverlayTimings";
+constexpr char kOverlayCornerOptionId[] = "xScal.OverlayCorner";
+// sent when a mod opens a window, the others close theirs
+constexpr char kWindowOpenedEvent[] = "ModWindow.Opened";
+constexpr std::string_view kWindowName = "xScal";
 
 // Interval of the primary display's refresh, 0 when unknown.
 [[nodiscard]] double ReadRefreshIntervalMs() noexcept {
@@ -90,8 +110,12 @@ struct PluginFile final {
 // A mod line of Data\hudmodloader.ini. HUD Mod Loader skips lines that start
 // with ; so turning a mod off comments its line out and keeps its place in
 // the load order.
+constexpr std::size_t kNoLine = static_cast<std::size_t>(-1);
+
+constexpr double kSlideMs = 180.0;
+constexpr double kLongestSlideStepMs = 100.0;
+
 struct HudModLine final {
-    // Index of the line in the file.
     std::size_t line{};
     std::string name;
     // The name as the SWF file is spelled, or as the line has it when no file was found.
@@ -109,12 +133,18 @@ struct PanelState final {
     std::vector<std::uint8_t> packed;
 
     bool shown{};
+    double slide{};
+    double sideSlide{};
+    LARGE_INTEGER lastSlide{};
     // The one-line strip shown while the panel is closed.
     bool overlay{};
+    bool overlayTimings{};
+    config::PerfPanelCorner overlayCorner{};
     bool inspecting{};
     bool keyWasDown{};
     bool escapeWasDown{};
     bool deleteWasDown{};
+    bool enterWasDown{};
     bool needsPaint{true};
     bool needsUpload{};
     std::uint32_t framesUntilSuppress{};
@@ -122,6 +152,7 @@ struct PanelState final {
     double refreshMs{};
     double ticksPerMs{1.0};
     LARGE_INTEGER lastSample{};
+    std::uint32_t finishedLoads{};
     // The panel key after ResolvePanelKey. The menu hint reads key and layout
     // from the UI thread, hence the atomics.
     std::atomic<std::uint8_t> key{};
@@ -154,18 +185,27 @@ struct PanelState final {
     std::size_t selectedBa2Mod{};
     std::string ba2Status;
     bool ba2StatusFailed{};
-    // Text input session of the ADD ARCHIVE row, 0 when nothing is typed.
-    std::uint32_t listInputSession{};
-    std::uint32_t listInputRevision{};
-    // The page whose add row the text input belongs to.
-    PanelPage listInputPage{PanelPage::Ba2Mods};
+    bool adding{};
+    std::vector<PanelAddRow> addRows;
+    std::size_t selectedAdd{};
     // What the last add on the HUD Mods page did, shown under its list; empty for the default.
     std::string hudStatus;
     bool hudStatusFailed{};
+    std::size_t hotkeyRows{1};
+    std::size_t selectedHotkeyRow{};
+    std::uint32_t hotkeysRead{};
+    std::vector<PanelHotkey> hotkeys;
+    bool isPickingKey{};
+    std::size_t pickedKey{};
+    bool isChangingKey{};
+    std::uint8_t lastKey{};
+    std::bitset<256> heldBefore;
+    std::optional<std::size_t> hoveredKey;
     std::array<bool, 4> arrowWasDown{};
     // When the held Up or Down key moves the selection again.
     LARGE_INTEGER nextArrowRepeat{};
-    bool arrowsSuppressed{};
+    bool gameInputHidden{};
+    std::atomic<bool> otherWindowOpened{};
     // Output frame counter of the Frame Generation module, read at each sample.
     std::uint64_t (__cdecl* outputFrames)() noexcept{};
     bool outputFramesLooked{};
@@ -235,24 +275,36 @@ PanelState* panel{};
     }
 }
 
-// The FPS OVERLAY row, as a toggle option.
-[[nodiscard]] XScalPluginOptionV2 OverlayOption(bool on) noexcept {
+template <std::size_t IdSize, std::size_t LabelSize>
+[[nodiscard]] XScalPluginOptionV2 OverlayOption(
+    const char (&id)[IdSize], const char (&label)[LabelSize], bool on) noexcept {
     XScalPluginOptionV2 option{};
-    std::memcpy(option.id, kOverlayOptionId, sizeof(kOverlayOptionId));
+    std::memcpy(option.id, id, IdSize);
     std::memcpy(option.group, "xScal", sizeof("xScal"));
-    std::memcpy(option.label, "FPS overlay", sizeof("FPS overlay"));
+    std::memcpy(option.label, label, LabelSize);
     option.type = XSCAL_PLUGIN_OPTION_TOGGLE;
     option.value = on ? 1.0 : 0.0;
     return option;
 }
 
-// Reads the options again and hands them to the painter: the FPS OVERLAY row,
-// then the Frame Generation options. Without Framegen.Pack2 the module is not
-// loaded and only the first row is listed.
+// The choices are in the order of PerfPanelCorner.
+[[nodiscard]] XScalPluginOptionV2 OverlayCornerOption(config::PerfPanelCorner corner) noexcept {
+    XScalPluginOptionV2 option = OverlayOption(kOverlayCornerOptionId, "Overlay corner", false);
+    option.type = XSCAL_PLUGIN_OPTION_CHOICE;
+    option.value = static_cast<double>(corner);
+    for (const char* const name : {"Top left", "Top right", "Bottom left", "Bottom right"})
+        (void)std::snprintf(option.choices[option.choiceCount++], sizeof(option.choices[0]), "%s", name);
+    return option;
+}
+
+// Overlay rows first, then Frame Generation when its module is loaded.
 void ReadSettings(PanelState& state) noexcept {
     try {
         state.options = plugins::ReadModuleOptions(kFrameGenerationModule);
-        state.options.insert(state.options.begin(), OverlayOption(state.overlay));
+        state.options.insert(state.options.begin(), {
+            OverlayOption(kOverlayOptionId, "FPS overlay", state.overlay),
+            OverlayCornerOption(state.overlayCorner),
+            OverlayOption(kOverlayTimingsOptionId, "Times in overlay", state.overlayTimings)});
         std::vector<PanelSetting> rows;
         rows.reserve(state.options.size());
         for (const XScalPluginOptionV2& option : state.options) {
@@ -280,9 +332,21 @@ void ChangeSelected(PanelState& state, int direction) noexcept {
         return;
     const XScalPluginOptionV2& option = state.options[state.selected];
     const std::string_view id(option.id, strnlen(option.id, sizeof(option.id)));
-    if (id == kOverlayOptionId) {
-        state.overlay = !state.overlay;
-        if (!config::SavePerfPanelOverlay(state.overlay))
+    if (id == kOverlayCornerOptionId) {
+        state.overlayCorner = static_cast<config::PerfPanelCorner>(std::llround(NextValue(option, direction)));
+        if (!config::SavePerfPanelSetting("overlayCorner", config::PerfPanelCornerName(state.overlayCorner)))
+            DiagnosticLog("xScal perf panel: the overlay change is not saved in xscal.ini");
+        ReadSettings(state);
+        return;
+    }
+    if (id == kOverlayOptionId || id == kOverlayTimingsOptionId) {
+        const bool timings = id == kOverlayTimingsOptionId;
+        bool& on = timings ? state.overlayTimings : state.overlay;
+        on = !on;
+        state.painter.SetStripTimings(state.overlayTimings);
+        timing::SetTimingLog(state.overlayTimings);
+        // if (!config::SavePerfPanelToggle(timings ? "overlayTimings" : "overlay", on))
+        if (!config::SavePerfPanelSetting(timings ? "overlayTimings" : "overlay", on ? "true" : "false"))
             DiagnosticLog("xScal perf panel: the overlay change is not saved in xscal.ini");
         ReadSettings(state);
         return;
@@ -390,15 +454,6 @@ void ToggleSelectedPlugin(PanelState& state) noexcept {
     return text.substr(begin, text.find_last_not_of(kSpace) - begin + 1);
 }
 
-// A commented-out line counts as a turned-off mod only when it holds a single
-// SWF name, so comment text is not listed.
-[[nodiscard]] bool IsModName(std::string_view name) noexcept {
-    return !name.empty() && std::all_of(name.begin(), name.end(), [](char letter) {
-        return (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
-            (letter >= '0' && letter <= '9') || letter == '_' || letter == '-' || letter == '.';
-    });
-}
-
 // Lines of text, each keeping its own line break so the file is written back
 // with the same breaks.
 [[nodiscard]] std::vector<std::string> SplitLines(const std::string& text) {
@@ -494,8 +549,32 @@ void AddArchiveSwfNames(const std::wstring& path, std::vector<std::string>& name
 struct InstalledSwf final {
     std::string lower;
     std::string name;
+    std::string source;
+    bool game{};
     friend bool operator<(const InstalledSwf& a, const InstalledSwf& b) noexcept { return a.lower < b.lower; }
 };
+
+constexpr const char* kLooseSource = "Data\\Interface";
+
+[[nodiscard]] std::vector<std::string> LooseSwfNames() {
+    std::vector<std::string> names;
+    platform::ExecutableRelativePath pattern;
+    if (!platform::ResolveExecutableRelativePath(L"Data\\Interface\\*.swf", pattern))
+        return names;
+    WIN32_FIND_DATAW file{};
+    const HANDLE search = ::FindFirstFileW(pattern.c_str(), &file);
+    if (search == INVALID_HANDLE_VALUE)
+        return names;
+    do {
+        if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            continue;
+        std::wstring name = file.cFileName;
+        name.resize(name.size() - 4);
+        names.push_back(Utf8(name));
+    } while (::FindNextFileW(search, &file));
+    (void)::FindClose(search);
+    return names;
+}
 
 // The SWFs HUD Mod Loader can load, sorted by lowercase name: loose files in Data\Interface
 // and the interface\ SWFs in Data\*.ba2. A loose file's spelling wins over an archive's. Made
@@ -503,7 +582,8 @@ struct InstalledSwf final {
 [[nodiscard]] const std::vector<InstalledSwf>& InstalledSwfNames() {
     static const std::vector<InstalledSwf> names = [] {
         std::vector<InstalledSwf> result;
-        std::vector<std::string> found;
+        std::vector<InstalledSwf> found;
+        std::set<std::string> gameNames;
         platform::ExecutableRelativePath data;
         if (!platform::ResolveExecutableRelativePath(L"Data\\", data))
             return result;
@@ -512,32 +592,30 @@ struct InstalledSwf final {
         HANDLE search = ::FindFirstFileW((directory + L"*.ba2").c_str(), &file);
         if (search != INVALID_HANDLE_VALUE) {
             do {
-                if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
-                    AddArchiveSwfNames(directory + file.cFileName, found);
-            } while (::FindNextFileW(search, &file));
-            (void)::FindClose(search);
-        }
-        std::vector<std::string> loose;
-        search = ::FindFirstFileW((directory + L"Interface\\*.swf").c_str(), &file);
-        if (search != INVALID_HANDLE_VALUE) {
-            do {
                 if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
                     continue;
-                std::wstring name = file.cFileName;
-                name.resize(name.size() - 4);
-                loose.push_back(Utf8(name));
+                std::vector<std::string> inArchive;
+                AddArchiveSwfNames(directory + file.cFileName, inArchive);
+                const std::string archive = Utf8(file.cFileName);
+                for (std::string& name : inArchive) {
+                    std::string lower = Lowercase(name);
+                    if (ba2::IsGameArchive(archive))
+                        gameNames.insert(lower);
+                    found.push_back(InstalledSwf{std::move(lower), std::move(name), archive});
+                }
             } while (::FindNextFileW(search, &file));
             (void)::FindClose(search);
         }
-        for (std::string& name : loose)
-            result.push_back(InstalledSwf{Lowercase(name), std::move(name)});
-        for (std::string& name : found)
-            result.push_back(InstalledSwf{Lowercase(name), std::move(name)});
+        for (std::string& name : LooseSwfNames())
+            result.push_back(InstalledSwf{Lowercase(name), std::move(name), kLooseSource});
+        result.insert(result.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
         // A stable sort keeps the loose files first among equal names, and unique keeps the first.
         std::stable_sort(result.begin(), result.end());
         result.erase(std::unique(result.begin(), result.end(),
                          [](const InstalledSwf& a, const InstalledSwf& b) { return a.lower == b.lower; }),
             result.end());
+        for (InstalledSwf& swf : result)
+            swf.game = gameNames.contains(swf.lower);
         return result;
     }();
     return names;
@@ -596,22 +674,49 @@ void CommentOut(std::string& line) {
     line.insert(first == std::string::npos ? 0 : first, 1, ';');
 }
 
-struct ModLine final {
-    std::string_view name;
-    bool enabled{};
-};
+[[nodiscard]] bool IsXScalHudMod(std::string_view name) {
+    const std::vector<std::string> mods = XScalHudMods();
+    return std::any_of(mods.begin(), mods.end(),
+        [&](const std::string& each) { return hudmods::SameModName(each, name); });
+}
 
-// The mod a line of hudmodloader.ini names, or nothing for an empty line or a section name.
-// A line is "Name[,loadType[,loose]]", commented out with ; when the mod is off.
-[[nodiscard]] std::optional<ModLine> ParseModLine(std::string_view line) noexcept {
-    line = Trimmed(line);
-    // Section names in brackets are skipped by HUD Mod Loader too.
-    if (line.empty() || line.front() == '[')
-        return std::nullopt;
-    const bool enabled = line.front() != ';';
-    if (!enabled)
-        line = Trimmed(line.substr(1));
-    return ModLine{Trimmed(line.substr(0, line.find(','))), enabled};
+[[nodiscard]] std::vector<PanelAddRow> UnlistedHudMods(const PanelState& state) {
+    std::vector<PanelAddRow> rows;
+    const auto add = [&](const std::string& name, const std::string& source) {
+        const bool listed = std::any_of(state.hudMods.begin(), state.hudMods.end(),
+            [&](const HudModLine& mod) { return hudmods::SameModName(mod.name, name); });
+        if (!listed && hudmods::IsModName(name) && !hudmods::SameModName(name, "HUDModLoader") &&
+            !hudmods::SameModName(name, "HUDTools"))
+            rows.push_back(PanelAddRow{name, source});
+    };
+    const std::vector<InstalledSwf>& installed = InstalledSwfNames();
+    for (const InstalledSwf& swf : installed) {
+        if (!swf.game)
+            add(swf.name, swf.source);
+    }
+    for (const std::string& name : LooseSwfNames()) {
+        if (FindInstalledSwf(installed, name) == nullptr)
+            add(name, kLooseSource);
+    }
+    return rows;
+}
+
+void ShowAddRows(PanelState& state) noexcept {
+    try {
+        state.addRows.clear();
+        if (state.adding && state.page == PanelPage::HudMods) {
+            state.addRows = UnlistedHudMods(state);
+        } else if (state.adding) {
+            for (std::string& name : ListUnlistedArchives())
+                state.addRows.push_back(PanelAddRow{std::move(name), {}});
+        }
+        state.painter.SetAddRows(state.adding ? std::optional{state.addRows} : std::nullopt);
+    } catch (...) {
+        state.adding = false;
+        state.painter.SetAddRows(std::nullopt);
+    }
+    if (state.selectedAdd >= state.addRows.size())
+        state.selectedAdd = state.addRows.empty() ? 0 : state.addRows.size() - 1;
 }
 
 // Lists the mod lines of hudmodloader.ini again and hands them to the painter.
@@ -625,17 +730,19 @@ void ReadHudMods(PanelState& state) noexcept {
             // Mods without a SWF go to the end of the list.
             std::vector<HudModLine> missingMods;
             for (std::size_t i = 0; i < lines.size(); ++i) {
-                const std::optional<ModLine> parsed = ParseModLine(lines[i]);
+                const std::optional<hudmods::ModLine> parsed = hudmods::ParseModLine(lines[i]);
                 if (!parsed)
                     continue;
                 const std::string_view name = parsed->name;
                 const bool enabled = parsed->enabled;
-                if (name.empty() || (!enabled && !IsModName(name)))
+                // only single SWF names, other comments aren't mods
+                if (name.empty() || (!enabled && !hudmods::IsModName(name)))
                     continue;
                 // A mod whose SWF is not installed is listed and marked; when nothing was found
                 // (no Data folder read), no mod is marked.
                 const InstalledSwf* const file = FindInstalledSwf(installed, name);
-                const bool missing = !installed.empty() && file == nullptr && !LooseSwfExists(name);
+                const bool missing = !installed.empty() && file == nullptr && !LooseSwfExists(name) &&
+                    !IsXScalHudMod(name);
                 (missing ? missingMods : state.hudMods).push_back(HudModLine{
                     i, std::string(name), file != nullptr ? file->name : std::string(name), enabled, missing});
             }
@@ -653,6 +760,13 @@ void ReadHudMods(PanelState& state) noexcept {
             for (HudModLine& mod : missingMods)
                 state.hudMods.push_back(std::move(mod));
         }
+        std::vector<HudModLine> marked;
+        for (const std::string& name : XScalHudMods()) {
+            if (!std::any_of(state.hudMods.begin(), state.hudMods.end(),
+                    [&](const HudModLine& mod) { return hudmods::SameModName(mod.name, name); }))
+                marked.push_back(HudModLine{kNoLine, name, name, true, false});
+        }
+        state.hudMods.insert(state.hudMods.begin(), marked.begin(), marked.end());
         std::vector<PanelPlugin> rows;
         rows.reserve(state.hudMods.size());
         for (const HudModLine& mod : state.hudMods)
@@ -665,10 +779,34 @@ void ReadHudMods(PanelState& state) noexcept {
     // The row after the mods is the ADD MOD row.
     if (state.selectedHudMod > state.hudMods.size())
         state.selectedHudMod = state.hudMods.size();
-    if (state.page == PanelPage::HudMods)
+    if (state.page == PanelPage::HudMods) {
+        ShowAddRows(state);
         state.painter.SetSelectedPlugin(state.tabsSelected
-            ? std::nullopt : std::optional<std::size_t>{state.selectedHudMod});
+            ? std::nullopt
+            : std::optional<std::size_t>{state.adding ? state.selectedAdd : state.selectedHudMod});
+    }
     state.needsPaint = true;
+}
+
+void AppendLine(std::vector<std::string>& lines, const std::string& line) {
+    const bool crlf = !lines.empty() && lines.front().ends_with("\r\n");
+    const char* const lineBreak = crlf || lines.empty() ? "\r\n" : "\n";
+    if (!lines.empty() && !lines.back().ends_with('\n'))
+        lines.back() += lineBreak;
+    lines.push_back(line + lineBreak);
+}
+
+[[nodiscard]] bool AddHudModLine(const std::string& line) {
+    platform::ExecutableRelativePath path;
+    std::vector<std::string> lines;
+    if (!ReadHudModFile(path, lines)) {
+        lines.clear();
+        if (!platform::ResolveExecutableRelativePath(L"Data\\hudmodloader.ini", path) ||
+            ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return false;
+    }
+    AppendLine(lines, line);
+    return WriteHudModFile(path, lines);
 }
 
 // Takes the selected mod's line out of hudmodloader.ini, and unloads the mod from the running
@@ -678,6 +816,13 @@ void DeleteSelectedHudMod(PanelState& state) noexcept {
         return;
     try {
         const HudModLine mod = state.hudMods[state.selectedHudMod];
+        // without its line the mod would be on again
+        if (IsXScalHudMod(mod.name)) {
+            state.hudStatus = "xScal starts " + mod.shown + "; turn it off instead";
+            state.hudStatusFailed = true;
+            ReadHudMods(state);
+            return;
+        }
         platform::ExecutableRelativePath path;
         std::vector<std::string> lines;
         if (!ReadHudModFile(path, lines) || mod.line >= lines.size()) {
@@ -714,7 +859,12 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
         }
         platform::ExecutableRelativePath path;
         std::vector<std::string> lines;
-        if (!ReadHudModFile(path, lines) || mod.line >= lines.size()) {
+        if (mod.line == kNoLine) {
+            if (AddHudModLine(";" + mod.name))
+                RequestHudRebuild();
+            else
+                DiagnosticLog("xScal perf panel: could not write hudmodloader.ini");
+        } else if (!ReadHudModFile(path, lines) || mod.line >= lines.size()) {
             DiagnosticLog("xScal perf panel: could not read hudmodloader.ini");
         } else {
             std::string& line = lines[mod.line];
@@ -734,17 +884,15 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
     ReadHudMods(state);
 }
 
-// Adds a mod line to hudmodloader.ini for the name typed into the ADD MOD row, or turns on the
-// line that already names it; names are compared without case, as Windows finds the file.
-// A new line is spelled as the SWF file when one is installed, else as typed. Sets
-// state.hudStatus to what happened; true when the file changed.
+// Adds the mod to hudmodloader.ini or turns its old line back on. Case doesn't matter,
+// Windows can't tell either. True when the file changed.
 [[nodiscard]] bool AddHudMod(PanelState& state, std::string_view typed) noexcept {
     state.hudStatusFailed = true;
     try {
         std::string name(Trimmed(typed));
         if (name.size() > 4 && Lowercase(std::string_view(name).substr(name.size() - 4)) == ".swf")
             name.resize(name.size() - 4);
-        if (!IsModName(name)) {
+        if (!hudmods::IsModName(name)) {
             state.hudStatus = "not a SWF name: " + name;
             return false;
         }
@@ -753,7 +901,7 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
         if (file != nullptr)
             name = file->name;
         // With no Data folder read, nothing counts as missing.
-        const bool missing = file == nullptr && !installed.empty();
+        const bool missing = file == nullptr && !installed.empty() && !IsXScalHudMod(name);
         platform::ExecutableRelativePath path;
         std::vector<std::string> lines;
         if (!ReadHudModFile(path, lines)) {
@@ -768,7 +916,7 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
         bool found = false;
         const std::string lowerName = Lowercase(name);
         for (std::string& line : lines) {
-            const std::optional<ModLine> parsed = ParseModLine(line);
+            const std::optional<hudmods::ModLine> parsed = hudmods::ParseModLine(line);
             if (!parsed || Lowercase(parsed->name) != lowerName)
                 continue;
             found = true;
@@ -780,12 +928,9 @@ void ToggleSelectedHudMod(PanelState& state) noexcept {
             break;
         }
         if (!found) {
-            const bool crlf = !lines.empty() && lines.front().ends_with("\r\n");
-            const char* const lineBreak = crlf || lines.empty() ? "\r\n" : "\n";
-            if (!lines.empty() && !lines.back().ends_with('\n'))
-                lines.back() += lineBreak;
             // Commented out when the SWF is not installed: listed, but off.
-            lines.push_back((missing ? ";" : "") + name + lineBreak);
+            // lines.push_back((missing ? ";" : "") + name + lineBreak);
+            AppendLine(lines, (missing ? ";" : "") + name);
             changed = true;
         }
         if (changed) {
@@ -831,19 +976,183 @@ void ReadBa2Mods(PanelState& state) noexcept {
     }
     if (state.selectedBa2Mod > state.ba2Mods.size())
         state.selectedBa2Mod = state.ba2Mods.size();
-    if (state.page == PanelPage::Ba2Mods)
+    if (state.page == PanelPage::Ba2Mods) {
+        ShowAddRows(state);
         state.painter.SetSelectedPlugin(state.tabsSelected
-            ? std::nullopt : std::optional<std::size_t>{state.selectedBa2Mod});
+            ? std::nullopt
+            : std::optional<std::size_t>{state.adding ? state.selectedAdd : state.selectedBa2Mod});
+    }
     state.needsPaint = true;
+}
+
+[[nodiscard]] std::vector<std::size_t> FindChangeableKeys(const PanelState& state) {
+    std::vector<std::size_t> found;
+    for (std::size_t i = 0; i < state.hotkeys.size(); ++i) {
+        const PanelHotkey& hotkey = state.hotkeys[i];
+        if (hotkey.user + 1 == state.selectedHotkeyRow && hotkey.modKey != 0 && !hotkey.owner.empty())
+            found.push_back(i);
+    }
+    return found;
+}
+
+void ShowPickedKey(PanelState& state) noexcept {
+    std::optional<std::size_t> picked;
+    try {
+        const std::vector<std::size_t> keys = FindChangeableKeys(state);
+        state.isPickingKey = state.isPickingKey && !keys.empty();
+        if (state.isPickingKey) {
+            state.pickedKey = (std::min)(state.pickedKey, keys.size() - 1);
+            picked = keys[state.pickedKey];
+        }
+    } catch (...) {
+        state.isPickingKey = false;
+    }
+    state.painter.SetPickedHotkey(picked, state.isChangingKey && state.lastKey == 0);
+    state.needsPaint = true;
+}
+
+void ReadHotkeys(PanelState& state) noexcept {
+    if (state.page != PanelPage::Hotkeys)
+        return;
+    const std::uint32_t change = hotkeys::ChangeNumber();
+    if (change != state.hotkeysRead) {
+        try {
+            PanelHotkeys page = BuildHotkeyPage(hotkeys::Read(), state.layout.load(std::memory_order_relaxed));
+            state.hotkeyRows = page.users.size() + 1;
+            state.hotkeys = page.hotkeys;
+            state.painter.SetHotkeys(std::move(page));
+        } catch (...) {
+            state.hotkeyRows = 1;
+            state.hotkeys.clear();
+            state.painter.SetHotkeys({});
+        }
+        state.hotkeysRead = change;
+        if (state.selectedHotkeyRow >= state.hotkeyRows)
+            state.selectedHotkeyRow = 0;
+        ShowPickedKey(state);
+    }
+    state.painter.SetSelectedPlugin(state.tabsSelected
+        ? std::nullopt : std::optional<std::size_t>{state.selectedHotkeyRow});
+}
+
+void ShowHoveredKey(PanelState& state) noexcept {
+    std::optional<std::size_t> hovered;
+    if (state.inspecting && state.page == PanelPage::Hotkeys)
+        hovered = state.painter.KeyNear({
+            static_cast<std::uint32_t>(state.cursorX), static_cast<std::uint32_t>(state.cursorY)});
+    if (hovered == state.hoveredKey)
+        return;
+    state.hoveredKey = hovered;
+    state.painter.SetHoveredKey(hovered);
+    state.needsPaint = true;
+}
+
+void SetHotkeyStatus(PanelState& state, const char* status) noexcept {
+    try {
+        state.painter.SetHotkeyStatus(status);
+    } catch (...) {
+    }
+    state.needsPaint = true;
+}
+
+void StopPickingKey(PanelState& state) noexcept {
+    if (!state.isPickingKey && !state.isChangingKey)
+        return;
+    state.isPickingKey = false;
+    state.isChangingKey = false;
+    hotkeys::PausePolling(false);
+    SetHotkeyStatus(state, "");
+    ShowPickedKey(state);
+}
+
+void ChangePickedKey(PanelState& state, std::uint8_t newKey) noexcept {
+    try {
+        const std::vector<std::size_t> keys = FindChangeableKeys(state);
+        if (state.pickedKey >= keys.size())
+            return;
+        const PanelHotkey& hotkey = state.hotkeys[keys[state.pickedKey]];
+        if (newKey == 0)
+            newKey = hotkey.modKey;
+        const std::uint8_t oldKey = hotkeys::KeyFor(hotkey.owner, hotkey.modKey);
+        if (newKey == oldKey)
+            return;
+        if (!hotkeys::ChangeKey(hotkey.owner, hotkey.modKey, newKey)) {
+            SetHotkeyStatus(state, "COULD NOT CHANGE THE KEY");
+            return;
+        }
+        // the mod won't hide the new key itself
+        if (state.input->IsKeySuppressed(oldKey)) {
+            (void)state.input->SuppressKey(newKey);
+            if (oldKey != state.key.load(std::memory_order_relaxed) && !hotkeys::Read().IsUsed(oldKey))
+                (void)state.input->UnsuppressKey(oldKey);
+        }
+        SetHotkeyStatus(state, hotkeys::SaveChanges() ? "SAVED" : "CHANGED, BUT NOT SAVED TO HOTKEYS.TXT");
+    } catch (...) {
+        SetHotkeyStatus(state, "COULD NOT CHANGE THE KEY");
+    }
+    ReadHotkeys(state);
+}
+
+void StartKeyChange(PanelState& state) noexcept {
+    state.isChangingKey = true;
+    state.lastKey = 0;
+    state.heldBefore = state.input->HeldKeys();
+    hotkeys::PausePolling(true);
+    SetHotkeyStatus(state, "PRESS THE NEW KEY");
+    ShowPickedKey(state);
+}
+
+// IME keys flip between two codes on every press
+[[nodiscard]] bool IsImeKey(UINT key) noexcept {
+    return (key >= 0x15 && key <= 0x1F) || key == VK_PROCESSKEY || (key >= 0xF0 && key <= 0xF5);
+}
+
+[[nodiscard]] bool CanBeHotkey(std::size_t key, std::uint8_t panelKey) noexcept {
+    return key > VK_CANCEL && key != panelKey && !(key >= VK_SHIFT && key <= VK_MENU) &&
+        !(key >= VK_LSHIFT && key <= VK_RMENU) && key != VK_LWIN && key != VK_RWIN && !IsImeKey(static_cast<UINT>(key));
+}
+
+void ReadNewKey(PanelState& state) noexcept {
+    const std::bitset<256> held = state.input->HeldKeys();
+    if (state.lastKey != 0) {
+        // wait for the release, else the mod takes it as pressed
+        if (held[state.lastKey])
+            return;
+        state.isChangingKey = false;
+        hotkeys::PausePolling(false);
+        return;
+    }
+    state.heldBefore &= held;
+    const std::bitset<256> pressed = held & ~state.heldBefore;
+    for (std::size_t key = 1; pressed.any() && key < pressed.size(); ++key) {
+        if (!pressed[key] || !CanBeHotkey(key, state.key.load(std::memory_order_relaxed)))
+            continue;
+        state.lastKey = static_cast<std::uint8_t>(key);
+        SetHotkeyStatus(state, "");
+        if (key != VK_ESCAPE)
+            ChangePickedKey(state, state.lastKey);
+        ShowPickedKey(state);
+        return;
+    }
+}
+
+void ListPanelKey(std::uint8_t key) noexcept {
+    try {
+        (void)hotkeys::Set({"xScal", "Open this panel", key, 0, 0});
+    } catch (...) {
+    }
 }
 
 void SetTabsSelected(PanelState& state, bool selected) noexcept {
     state.tabsSelected = selected;
     state.painter.SetTabsSelected(selected);
+    StopPickingKey(state);
+    SetHotkeyStatus(state, "");
     ReadSettings(state);
     ReadPlugins(state);
     ReadHudMods(state);
     ReadBa2Mods(state);
+    ReadHotkeys(state);
 }
 
 void SetInspect(PanelState& state, bool on) noexcept {
@@ -853,109 +1162,47 @@ void SetInspect(PanelState& state, bool on) noexcept {
     state.inspecting = on;
     if (on) {
         (void)state.input->BeginMouseCapture();
-        // Esc would also open the game menu when it leaves inspect mode.
-        (void)state.input->SuppressKey(VK_ESCAPE);
         state.cursorX = state.painter.Width() / 2.0;
         state.cursorY = state.painter.DrawnHeight() / 2.0;
     } else {
         (void)state.input->EndMouseCapture();
-        (void)state.input->UnsuppressKey(VK_ESCAPE);
     }
     ReadSettings(state);
 }
 
-// Left or Right on the ADD ARCHIVE row of the BA2 Mods page or the ADD MOD row of the HUD Mods
-// page starts typing a name. The keys typed go to the text input and not to the game.
-void BeginListInput(PanelState& state) noexcept {
-    if (state.listInputSession != 0)
+void SetAdding(PanelState& state, bool on) noexcept {
+    if (on == state.adding)
         return;
-    state.listInputSession = state.input->BeginTextInput();
-    if (state.listInputSession == 0)
-        return;
-    state.listInputRevision = 0;
-    state.listInputPage = state.page;
-    state.painter.SetListInput(std::string("_"));
-    state.needsPaint = true;
+    state.adding = on;
+    state.selectedAdd = 0;
+    if (state.page == PanelPage::HudMods)
+        ReadHudMods(state);
+    else
+        ReadBa2Mods(state);
 }
 
-// While a name is typed the panel's own keys are only tracked, so the key that ends the input
-// (Enter, Esc) or a typed ~ or arrow does not also act on the panel. Enter adds the name to
-// sResourceArchive2List or hudmodloader.ini and selects it. True while the input is open.
-[[nodiscard]] bool ReadListInput(PanelState& state, std::uint8_t key) noexcept {
-    if (state.listInputSession == 0)
-        return false;
-    try {
-        InputState::TextInputSnapshot snapshot;
-        const bool polled = state.input->PollTextInput(state.listInputSession, snapshot);
-        if (!polled || !state.shown || state.page != state.listInputPage ||
-            snapshot.status != InputState::TextInputStatus::Active) {
-            (void)state.input->EndTextInput(state.listInputSession);
-            state.listInputSession = 0;
-            state.painter.SetListInput(std::nullopt);
-            const bool submitted = polled && snapshot.status == InputState::TextInputStatus::Submitted &&
-                snapshot.text.find_first_not_of(" \t") != std::string::npos;
-            if (state.listInputPage == PanelPage::HudMods) {
-                if (submitted)
-                    (void)AddHudMod(state, snapshot.text);
-                ReadHudMods(state);
-                // The row of the name, when it is listed.
-                if (submitted) {
-                    std::string typed(Trimmed(snapshot.text));
-                    if (typed.size() > 4 && Lowercase(std::string_view(typed).substr(typed.size() - 4)) == ".swf")
-                        typed.resize(typed.size() - 4);
-                    for (std::size_t i = 0; i < state.hudMods.size(); ++i) {
-                        if (Lowercase(state.hudMods[i].name) == Lowercase(typed)) {
-                            state.selectedHudMod = i;
-                            ReadHudMods(state);
-                            break;
-                        }
-                    }
-                }
-            } else {
-                std::size_t row = 0;
-                if (submitted && AddBa2Mod(snapshot.text, row))
-                    state.selectedBa2Mod = row;
-                ReadBa2Mods(state);
-            }
-        } else if (snapshot.revision != state.listInputRevision) {
-            state.listInputRevision = snapshot.revision;
-            // The caret as '_'; names are ASCII, where the UTF-16 index is the byte index.
-            std::string shown = snapshot.text;
-            shown.insert(std::min<std::size_t>(snapshot.caretIndex, shown.size()), 1, '_');
-            state.painter.SetListInput(std::move(shown));
-            state.needsPaint = true;
+void AddSelected(PanelState& state) noexcept {
+    if (state.selectedAdd < state.addRows.size()) {
+        const std::string name = state.addRows[state.selectedAdd].name;
+        if (state.page == PanelPage::HudMods) {
+            (void)AddHudMod(state, name);
+            ReadHudMods(state);
+            const auto row = std::find_if(state.hudMods.begin(), state.hudMods.end(),
+                [&](const HudModLine& mod) { return hudmods::SameModName(mod.name, name); });
+            if (row != state.hudMods.end())
+                state.selectedHudMod = static_cast<std::size_t>(row - state.hudMods.begin());
+        } else {
+            std::size_t row = 0;
+            if (AddBa2Mod(name, row))
+                state.selectedBa2Mod = row;
         }
-    } catch (...) {
-        (void)state.input->EndTextInput(state.listInputSession);
-        state.listInputSession = 0;
-        state.painter.SetListInput(std::nullopt);
     }
-    state.keyWasDown = state.input->IsKeyPressed(key);
-    state.escapeWasDown = state.input->IsKeyPressed(VK_ESCAPE);
-    state.deleteWasDown = state.input->IsKeyPressed(VK_DELETE);
-    for (std::size_t i = 0; i < kArrowKeys.size(); ++i)
-        state.arrowWasDown[i] = state.input->IsKeyPressed(kArrowKeys[i]);
-    return true;
+    SetAdding(state, false);
 }
 
-// ~ toggles the panel, Shift+~ toggles inspect mode while it is shown, and
-// Esc leaves inspect mode. While the panel is shown, Up and Down move between
-// the tab row and the rows of the open page. On the tab row Left and Right
-// switch pages; on a Frame Generation option they change it, and on a plugin,
-// HUD mod or BA2 mod they turn it on or off. Shift+Up and Shift+Down move a
-// BA2 mod in the load order. While the panel is shown the arrows do
-// not reach the game. The suppression is applied again with the toggle key's,
-// because other plugins that use the same keys can lift it.
-void SuppressArrows(PanelState& state, bool on) noexcept {
-    for (const std::uint8_t arrow : kArrowKeys) {
-        if (on)
-            (void)state.input->SuppressKey(arrow);
-        else
-            (void)state.input->UnsuppressKey(arrow);
-    }
-    state.arrowsSuppressed = on;
-}
-
+// ~ panel, Shift+~ inspect mode, Esc one step back.
+// Left and Right switch pages or change the row, Right is on and Left is off.
+// Shift+Up and Shift+Down move a BA2 mod. Up, up, down, down does nothing, sorry.
 void ReadArrows(PanelState& state) noexcept {
     std::array<bool, 4> pressed{};
     for (std::size_t i = 0; i < kArrowKeys.size(); ++i) {
@@ -979,32 +1226,56 @@ void ReadArrows(PanelState& state) noexcept {
             now.QuadPart + static_cast<LONGLONG>(kArrowRepeatIntervalMs * state.ticksPerMs);
     }
     const PanelPage page = state.page;
-    const std::size_t count = page == PanelPage::Plugins ? state.plugins.size()
+    const std::size_t count = state.adding ? state.addRows.size()
+        : page == PanelPage::Plugins ? state.plugins.size()
         : page == PanelPage::HudMods ? state.hudMods.size() + 1
         : page == PanelPage::Ba2Mods ? state.ba2Mods.size() + 1
+        : page == PanelPage::Hotkeys ? state.hotkeyRows
         : state.options.size();
-    std::size_t& selected = page == PanelPage::Plugins ? state.selectedPlugin
+    std::size_t& selected = state.adding ? state.selectedAdd
+        : page == PanelPage::Plugins ? state.selectedPlugin
         : page == PanelPage::HudMods ? state.selectedHudMod
         : page == PanelPage::Ba2Mods ? state.selectedBa2Mod
+        : page == PanelPage::Hotkeys ? state.selectedHotkeyRow
         : state.selected;
     // Delete takes the selected archive or HUD mod out of the list.
     const bool deleteDown = state.input->IsKeyPressed(VK_DELETE);
     const bool deletePressed = deleteDown && !state.deleteWasDown;
     state.deleteWasDown = deleteDown;
-    if (deletePressed && page == PanelPage::Ba2Mods && !state.tabsSelected &&
+    const bool enterDown = state.input->IsKeyPressed(VK_RETURN);
+    const bool enterPressed = enterDown && !state.enterWasDown;
+    state.enterWasDown = enterDown;
+    if (page == PanelPage::Hotkeys && state.isPickingKey) {
+        if (pressed[3] || enterPressed) {
+            StartKeyChange(state);
+        } else if (pressed[2]) {
+            StopPickingKey(state);
+        } else if (deletePressed) {
+            ChangePickedKey(state, 0);
+        } else if (pressed[0] || pressed[1]) {
+            if (pressed[1])
+                ++state.pickedKey;
+            else if (state.pickedKey != 0)
+                --state.pickedKey;
+            SetHotkeyStatus(state, "");
+            ShowPickedKey(state);
+        }
+        return;
+    }
+    if (deletePressed && page == PanelPage::Ba2Mods && !state.tabsSelected && !state.adding &&
         state.selectedBa2Mod < state.ba2Mods.size()) {
         (void)DeleteBa2Mod(state.selectedBa2Mod);
         ReadBa2Mods(state);
         return;
     }
-    if (deletePressed && page == PanelPage::HudMods && !state.tabsSelected &&
+    if (deletePressed && page == PanelPage::HudMods && !state.tabsSelected && !state.adding &&
         state.selectedHudMod < state.hudMods.size()) {
         DeleteSelectedHudMod(state);
         return;
     }
     // Shift+Up and Shift+Down move the selected archive in the load order; the
     // selection moves with it.
-    if ((pressed[0] || pressed[1]) && page == PanelPage::Ba2Mods && !state.tabsSelected &&
+    if ((pressed[0] || pressed[1]) && page == PanelPage::Ba2Mods && !state.tabsSelected && !state.adding &&
         state.input->IsKeyPressed(VK_SHIFT)) {
         const std::size_t archives = state.ba2Mods.size();
         if (selected < archives && (pressed[0] ? selected > 0 : selected + 1 < archives) &&
@@ -1022,6 +1293,7 @@ void ReadArrows(PanelState& state) noexcept {
             selected = pressed[0] ? last : 0;
             SetTabsSelected(state, false);
         } else if ((pressed[0] && selected == 0) || (pressed[1] && selected >= last)) {
+            SetAdding(state, false);
             SetTabsSelected(state, true);
         } else {
             selected = pressed[0] ? selected - 1 : selected + 1;
@@ -1036,23 +1308,45 @@ void ReadArrows(PanelState& state) noexcept {
             state.page = static_cast<PanelPage>(next);
             state.painter.SetPage(state.page);
             SetTabsSelected(state, true);
+        } else if (state.adding) {
+            if (pressed[3])
+                AddSelected(state);
+            else
+                SetAdding(state, false);
         } else if (page == PanelPage::Plugins) {
-            ToggleSelectedPlugin(state);
+            if (state.selectedPlugin < state.plugins.size() &&
+                state.plugins[state.selectedPlugin].enabled != pressed[3])
+                ToggleSelectedPlugin(state);
         } else if (page == PanelPage::HudMods) {
             if (state.selectedHudMod < state.hudMods.size()) {
+                if (state.hudMods[state.selectedHudMod].enabled != pressed[3]) {
+                    state.hudStatus.clear();
+                    state.hudStatusFailed = false;
+                    ToggleSelectedHudMod(state);
+                }
+            } else if (pressed[3]) {
                 state.hudStatus.clear();
                 state.hudStatusFailed = false;
-                ToggleSelectedHudMod(state);
-            } else {
-                BeginListInput(state);
+                SetAdding(state, true);
             }
         } else if (page == PanelPage::Ba2Mods) {
-            if (state.selectedBa2Mod < state.ba2Mods.size())
-                (void)ToggleBa2Mod(state.selectedBa2Mod);
-            else
-                BeginListInput(state);
+            if (state.selectedBa2Mod < state.ba2Mods.size()) {
+                if (state.ba2Mods[state.selectedBa2Mod].enabled != pressed[3])
+                    (void)ToggleBa2Mod(state.selectedBa2Mod);
+            } else if (pressed[3]) {
+                SetAdding(state, true);
+            }
             ReadBa2Mods(state);
-        } else {
+        } else if (page == PanelPage::Hotkeys) {
+            if (pressed[3]) {
+                state.isPickingKey = true;
+                state.pickedKey = 0;
+                ShowPickedKey(state);
+                if (!state.isPickingKey)
+                    SetHotkeyStatus(state, state.selectedHotkeyRow == 0
+                        ? "SELECT A MOD FIRST" : "ITS KEYS CAN'T BE CHANGED HERE");
+            }
+        } else if (page == PanelPage::Performance) {
             ChangeSelected(state, pressed[2] ? -1 : 1);
         }
     }
@@ -1060,13 +1354,6 @@ void ReadArrows(PanelState& state) noexcept {
 
 constexpr std::uint8_t kUsPanelKey = 0xC0;
 constexpr UINT kKeyBelowEscape = 0x29;
-
-// Kana/kanji/IME toggles and the DBE codes. The Japanese key below Esc is
-// half/full width: it flips the IME and swaps between 0xF3 and 0xF4 on every
-// press, so it can't work as a toggle key.
-[[nodiscard]] bool IsImeKey(UINT key) noexcept {
-    return (key >= 0x15 && key <= 0x1F) || key == VK_PROCESSKEY || (key >= 0xF0 && key <= 0xF5);
-}
 
 // 0xC0 (VK_OEM_3) is ~ only on US layouts. On a French AZERTY keyboard the
 // key below Esc is ² and reports VK_OEM_7, and ~ needs AltGr, so the default
@@ -1094,6 +1381,7 @@ void FollowKeyboardLayout(PanelState& state) noexcept {
     if (layout == nullptr || layout == state.layout.load(std::memory_order_relaxed))
         return;
     state.layout.store(layout, std::memory_order_relaxed);
+    state.hotkeysRead = 0;
     const std::uint8_t oldKey = state.key.load(std::memory_order_relaxed);
     const std::uint8_t newKey = ResolvePanelKey(state.configuredKey, layout);
     if (newKey == oldKey)
@@ -1104,30 +1392,66 @@ void FollowKeyboardLayout(PanelState& state) noexcept {
     if (!state.input->RegisterKey(newKey))
         DiagnosticLogFormat("xScal perf panel: could not register panel key 0x%02X", newKey);
     state.key.store(newKey, std::memory_order_relaxed);
+    ListPanelKey(newKey);
     // a key held through the switch shouldn't count as a fresh press
     state.keyWasDown = state.input->IsKeyPressed(newKey);
     state.framesUntilSuppress = 0;
     DiagnosticLogFormat("xScal perf panel: keyboard layout changed, panel key is now 0x%02X", newKey);
 }
 
+void SendWindowOpened() noexcept {
+    XScalScaleformValue name{};
+    name.type = XSCAL_SCALEFORM_VALUE_STRING;
+    name.stringLength = static_cast<std::uint32_t>(kWindowName.size());
+    name.value.stringValue = kWindowName.data();
+    const XScalEventsV1* const events = events::PluginInterface();
+    (void)events->publish(events->context, kWindowOpenedEvent, &name, 0);
+}
+
+void __cdecl OnWindowOpened(
+    void* userData, const char*, const XScalScaleformValue* value, std::int32_t) noexcept {
+    const bool isOurs = value != nullptr && value->type == XSCAL_SCALEFORM_VALUE_STRING &&
+        std::string_view{value->value.stringValue, value->stringLength} == kWindowName;
+    if (!isOurs)
+        static_cast<PanelState*>(userData)->otherWindowOpened.store(true, std::memory_order_relaxed);
+}
+
+void ClosePanel(PanelState& state) noexcept {
+    state.shown = false;
+    StopPickingKey(state);
+    SetInspect(state, false);
+    SetAdding(state, false);
+    state.needsPaint = true;
+}
+
 void ReadKeys(PanelState& state) noexcept {
+    if (state.otherWindowOpened.exchange(false, std::memory_order_relaxed) && state.shown)
+        ClosePanel(state);
+    hotkeys::WatchPolling(state.shown);
     const std::uint8_t key = state.key;
-    const bool wantArrows = state.shown;
+    // wait for Esc to come up, else it opens the game menu
+    const bool hideInput = state.shown ||
+        (state.gameInputHidden && state.input->IsKeyPressed(VK_ESCAPE));
     if (state.framesUntilSuppress == 0) {
         (void)state.input->SuppressKey(key);
-        if (wantArrows)
-            SuppressArrows(state, true);
         state.framesUntilSuppress = kSuppressFrames;
     }
     --state.framesUntilSuppress;
-    if (wantArrows != state.arrowsSuppressed)
-        SuppressArrows(state, wantArrows);
-    if (ReadListInput(state, key))
+    if (hideInput != state.gameInputHidden) {
+        state.gameInputHidden = hideInput;
+        (void)state.input->HideInputFromGame(hideInput);
+        HideGamepadsFromGame(hideInput);
+    }
+
+    if (state.isChangingKey) {
+        ReadNewKey(state);
         return;
+    }
 
     const bool keyDown = state.input->IsKeyPressed(key);
     const bool escapeDown = state.input->IsKeyPressed(VK_ESCAPE);
-    const bool keyPressed = keyDown && !state.keyWasDown;
+    // Ctrl with the key belongs to the console.
+    const bool keyPressed = keyDown && !state.keyWasDown && !console::IsUsingPanelKey();
     const bool escapePressed = escapeDown && !state.escapeWasDown;
     state.keyWasDown = keyDown;
     state.escapeWasDown = escapeDown;
@@ -1138,15 +1462,24 @@ void ReadKeys(PanelState& state) noexcept {
         state.shown = !state.shown;
         if (!state.shown) {
             SetInspect(state, false);
+            SetAdding(state, false);
+            StopPickingKey(state);
         } else {
             // Each opening starts on the first tab with the tab row selected.
             state.page = PanelPage::Performance;
             state.painter.SetPage(state.page);
             SetTabsSelected(state, true);
+            SendWindowOpened();
         }
         state.needsPaint = true;
+    } else if (escapePressed && state.adding) {
+        SetAdding(state, false);
+    } else if (escapePressed && state.isPickingKey) {
+        StopPickingKey(state);
     } else if (escapePressed && state.inspecting) {
         SetInspect(state, false);
+    } else if (escapePressed && state.shown) {
+        ClosePanel(state);
     }
 
     if (state.inspecting) {
@@ -1156,9 +1489,11 @@ void ReadKeys(PanelState& state) noexcept {
             const double bottom = (std::max)(state.painter.DrawnHeight(), 1u) - 1.0;
             state.cursorX = std::clamp(state.cursorX + static_cast<double>(mouse.dx), 0.0, right);
             state.cursorY = std::clamp(state.cursorY + static_cast<double>(mouse.dy), 0.0, bottom);
-            state.needsPaint = true;
+            if (state.page != PanelPage::Hotkeys)
+                state.needsPaint = true;
         }
     }
+    ShowHoveredKey(state);
     if (state.shown)
         ReadArrows(state);
 }
@@ -1215,6 +1550,7 @@ void ReadKeys(PanelState& state) noexcept {
     --state.samplesUntilRefreshRead;
     numbers.refreshMs = state.refreshMs;
     numbers.gpuSpanMs = ReadGpuSpanMs();
+    numbers.gpuPercent = ReadGpuPercent();
 
     const ProcessCounters process = ReadProcessCounters();
     numbers.cpuPercent = process.cpuPercent;
@@ -1233,6 +1569,12 @@ void ReadKeys(PanelState& state) noexcept {
             numbers.frameGenerationOn = option.value != 0.0;
     }
     numbers.outputFps = ReadOutputFps(state);
+    numbers.timings = timing::ReadTimings();
+    // nothing beats a loading screen, it would stay the worst frame forever
+    if (const std::uint32_t loads = FinishedLoadCount(); loads != state.finishedLoads) {
+        state.finishedLoads = loads;
+        timing::ResetTimings();
+    }
     return numbers;
 }
 
@@ -1245,9 +1587,12 @@ void TakeSampleIfDue(PanelState& state) noexcept {
         return;
     }
     state.lastSample = now;
-    // Also picks up changes made in the game's own menus. Read before the
-    // sample, which shows whether Frame Generation is on.
-    if (state.shown)
+    // before the sample, that one shows whether Frame Generation is on
+    // the HOTKEYS tab has nothing from the sample, so no repaint twice a second
+    const bool showsHotkeys = state.shown && state.page == PanelPage::Hotkeys;
+    if (showsHotkeys)
+        ReadHotkeys(state);
+    else if (state.shown)
         ReadSettings(state);
     if (state.shown && state.page == PanelPage::Plugins)
         ReadPlugins(state);
@@ -1256,7 +1601,32 @@ void TakeSampleIfDue(PanelState& state) noexcept {
     if (state.shown && state.page == PanelPage::Ba2Mods)
         ReadBa2Mods(state);
     state.painter.AddSample(TakeSample(state));
-    state.needsPaint = true;
+    if (!showsHotkeys)
+        state.needsPaint = true;
+}
+
+[[nodiscard]] bool IsFullPanelDrawn(const PanelState& state) noexcept {
+    return state.shown || state.slide > 0.0;
+}
+
+void MoveSlide(PanelState& state) noexcept {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    const double elapsedMs =
+        static_cast<double>(now.QuadPart - state.lastSlide.QuadPart) / state.ticksPerMs;
+    state.lastSlide = now;
+    const double step = (std::min)(elapsedMs, kLongestSlideStepMs) / kSlideMs;
+    if (state.page != PanelPage::Hotkeys)
+        state.sideSlide = 0.0;
+    else
+        state.sideSlide = std::clamp(state.sideSlide + (state.shown ? step : -step), 0.0, 1.0);
+    if (state.shown) {
+        state.slide = (std::min)(state.slide + step, 1.0);
+    } else if (state.slide > 0.0) {
+        state.slide = (std::max)(state.slide - step, 0.0);
+        if (state.slide == 0.0)
+            state.needsPaint = true;
+    }
 }
 
 // Paints and packs the panel into the CPU copy of the picture.
@@ -1334,53 +1704,81 @@ void CopyOntoBuffer(
     if (desc.Format != state.picture.format) {
         state.needsPaint = true;
     }
-    // The full panel while it is shown, the overlay strip otherwise.
-    state.painter.SetCompact(!state.shown);
+    const bool full = IsFullPanelDrawn(state);
+    state.painter.SetCompact(!full);
     PaintIfNeeded(state, desc.Format);
     if (!MakePictureIfMissing(state, device, desc.Format)) {
         return;
     }
     if (state.needsUpload) {
         const UINT pitch = state.picture.width * PackedPixelBytes(desc.Format);
-        context->UpdateSubresource(state.picture.texture, 0, nullptr, state.packed.data(), pitch, 0);
+        const PanelRect side = state.painter.SideBox();
+        if (side.width == 0) {
+            context->UpdateSubresource(state.picture.texture, 0, nullptr, state.packed.data(), pitch, 0);
+        } else {
+            const D3D11_BOX panelBox{0, 0, 0, side.x, state.picture.height, 1};
+            const D3D11_BOX sideBox{side.x, 0, 0, side.x + side.width, side.height, 1};
+            context->UpdateSubresource(state.picture.texture, 0, &panelBox, state.packed.data(), pitch, 0);
+            context->UpdateSubresource(state.picture.texture, 0, &sideBox,
+                state.packed.data() + side.x * PackedPixelBytes(desc.Format), pitch, 0);
+        }
         state.needsUpload = false;
     }
 
-    // The overlay strip always sits in the top left corner; only the full panel follows the
-    // configured corner.
-    const config::PerfPanelCorner corner = state.shown
-        ? config::GetRuntimeConfig().perfPanel.corner
-        : config::PerfPanelCorner::TopLeft;
+    const config::PerfPanelConfig& settings = config::GetRuntimeConfig().perfPanel;
+    const config::PerfPanelCorner corner = settings.corner;
     const bool right = corner == config::PerfPanelCorner::TopRight ||
         corner == config::PerfPanelCorner::BottomRight;
-    const bool bottom = corner == config::PerfPanelCorner::BottomLeft ||
-        corner == config::PerfPanelCorner::BottomRight;
-    PanelPoint at = state.painter.Place(desc.Width, desc.Height, right);
-    const std::uint32_t drawn = state.painter.DrawnHeight();
-    if (bottom && desc.Height > drawn + at.y) {
-        at.y = desc.Height - drawn - at.y;
-    }
+    const PanelPoint at = state.painter.Place(desc.Width, desc.Height, right);
     {
         const PanelRect section = state.painter.Box();
         // const std::uint32_t x = at.x + section.x;
         // const std::uint32_t y = at.y + section.y;
-        // The overlay strip touches the screen corner; the full panel keeps its margin.
-        const std::uint32_t x = state.shown ? at.x + section.x : 0;
-        const std::uint32_t y = state.shown ? at.y + section.y : 0;
-        if (section.width == 0 || section.height == 0 || x >= desc.Width || y >= desc.Height) {
+        const PanelPoint strip = PlaceOverlay({desc.Width, desc.Height}, {section.width, section.height},
+            state.overlayCorner, {settings.overlayX, settings.overlayY});
+        std::uint32_t x = full ? at.x + section.x : strip.x;
+        const std::uint32_t y = full ? at.y + section.y : strip.y;
+        std::uint32_t hidden = 0;
+        if (full) {
+            const double rest = 1.0 - state.slide;
+            const std::uint32_t distance = right ? desc.Width - (std::min)(x, desc.Width) : x + section.width;
+            const auto offset = static_cast<std::uint32_t>(distance * rest * rest * rest);
+            if (right) {
+                x += offset;
+            } else {
+                hidden = offset > x ? offset - x : 0;
+                x -= (std::min)(x, offset);
+            }
+        }
+        if (section.width <= hidden || section.height == 0 || x >= desc.Width || y >= desc.Height) {
             return;
         }
         const D3D11_BOX box{
-            section.x, section.y, 0,
-            section.x + (std::min)(section.width, desc.Width - x),
+            section.x + hidden, section.y, 0,
+            section.x + hidden + (std::min)(section.width - hidden, desc.Width - x),
             section.y + (std::min)(section.height, desc.Height - y),
             1};
-        const std::uint32_t width = box.right - box.left;
-        const std::uint32_t height = box.bottom - box.top;
-        const bool blended = state.blend.Draw(device, context, backBuffer, state.picture.texture,
-            desc.Format, x, y, x + width, y + height, section.x, section.y);
-        if (!blended)
-            context->CopySubresourceRegion(backBuffer, 0, x, y, 0, state.picture.texture, 0, &box);
+        const auto draw = [&](std::uint32_t atX, std::uint32_t atY, const D3D11_BOX& from) {
+            if (!state.blend.Draw(device, context, backBuffer, state.picture.texture, desc.Format, atX, atY,
+                    atX + from.right - from.left, atY + from.bottom - from.top, from.left, from.top))
+                context->CopySubresourceRegion(backBuffer, 0, atX, atY, 0, state.picture.texture, 0, &from);
+        };
+        draw(x, y, box);
+        const PanelRect side = state.painter.SideBox();
+        const double sideRest = 1.0 - state.sideSlide;
+        const auto open = static_cast<std::uint32_t>(side.width * (1.0 - sideRest * sideRest * sideRest));
+        if (full && open != 0) {
+            const std::uint32_t edge = right ? x : x + (box.right - box.left);
+            const std::uint32_t shownWidth = (std::min)(open, right ? edge : desc.Width - (std::min)(edge, desc.Width));
+            const std::uint32_t height = (std::min)(side.height, desc.Height);
+            const std::uint32_t from = right ? side.x + side.width - shownWidth : side.x;
+            if (shownWidth != 0)
+                draw(right ? edge - shownWidth : edge, 0, D3D11_BOX{from, 0, 0, from + shownWidth, height, 1});
+        }
+        const PanelRect list = state.painter.ListBox();
+        if (!full && list.height != 0 && list.y < desc.Height)
+            draw(0, list.y, D3D11_BOX{list.x, list.y, 0, list.x + (std::min)(list.width, desc.Width),
+                list.y + (std::min)(list.height, desc.Height - list.y), 1});
     }
 }
 
@@ -1426,6 +1824,10 @@ void InstallPerfPanel(InputState& input) noexcept {
     state.input = &input;
     state.shown = settings.visible;
     state.overlay = settings.overlay;
+    state.overlayTimings = settings.overlayTimings;
+    state.overlayCorner = settings.overlayCorner;
+    state.painter.SetStripTimings(state.overlayTimings);
+    timing::SetTimingLog(state.overlayTimings);
     state.painter.SetTabsSelected(state.tabsSelected);
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -1436,13 +1838,17 @@ void InstallPerfPanel(InputState& input) noexcept {
     // if its layout differs.
     state.layout.store(::GetKeyboardLayout(0), std::memory_order_relaxed);
     state.key.store(ResolvePanelKey(settings.key, state.layout.load()), std::memory_order_relaxed);
+    ListPanelKey(state.key.load());
     bool registered = input.RegisterKey(state.key) && input.RegisterKey(VK_SHIFT) &&
-        input.RegisterKey(VK_ESCAPE) && input.RegisterKey(VK_DELETE);
+        input.RegisterKey(VK_ESCAPE) && input.RegisterKey(VK_DELETE) && input.RegisterKey(VK_RETURN);
     for (const std::uint8_t key : kArrowKeys)
         registered = input.RegisterKey(key) && registered;
     if (!registered) {
         DiagnosticLog("xScal perf panel: could not register the panel keys");
     }
+    const XScalEventsV1* const events = events::PluginInterface();
+    if (events->subscribe(events->context, kWindowOpenedEvent, &OnWindowOpened, &state) == 0)
+        DiagnosticLog("xScal perf panel: could not subscribe to ModWindow.Opened");
     panel = &state;
 }
 
@@ -1454,6 +1860,10 @@ void InstallPerfPanel(InputState& input) noexcept {
             return false;
     }
     return true;
+}
+
+std::uint8_t PerfPanelKey() noexcept {
+    return panel != nullptr ? panel->key.load(std::memory_order_relaxed) : std::uint8_t{};
 }
 
 bool PerfPanelKeyLabel(char* out, std::size_t size) noexcept {
@@ -1533,12 +1943,17 @@ void DrawPerfPanel(
     }
     FollowKeyboardLayout(*panel);
     ReadKeys(*panel);
+    MoveSlide(*panel);
     ApplyBa2ModChanges();
     TakeSampleIfDue(*panel);
     // if (panel->shown) {
-    if (panel->shown || panel->overlay) {
+    if (IsFullPanelDrawn(*panel) || panel->overlay) {
         CopyOntoBackBuffer(*panel, swapChain, device, context);
     }
+}
+
+bool IsPerfPanelDrawn() noexcept {
+    return panel != nullptr && (IsFullPanelDrawn(*panel) || panel->overlay);
 }
 
 }  // namespace sf::modules

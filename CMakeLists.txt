@@ -17,6 +17,12 @@ set(XSCAL_LIBDEFLATE_DIR "" CACHE PATH
 # ones, and puts a watermark on screen.
 option(XSCAL_DEV_BUILD "Build the development dxgi.dll that loads only unsigned plugins" OFF)
 
+# FH4 exception tables, about 68 KB smaller
+option(XSCAL_FH4 "Convert the exception tables of dxgi.dll to FH4 when building with clang-cl on Linux" ON)
+
+# The ActionScript console. The dev build always has it.
+option(XSCAL_CONSOLE "Build the ActionScript console into dxgi.dll" ON)
+
 if(NOT EXISTS "${XSCAL_SDK_INCLUDE_DIR}/xscal/plugin_api.h")
     message(FATAL_ERROR "Set XSCAL_SDK_INCLUDE_DIR to the xScal plugin SDK include directory")
 endif()
@@ -37,20 +43,7 @@ set(XSCAL_LIBDEFLATE_SOURCES
     "${XSCAL_LIBDEFLATE_DIR}/lib/zlib_decompress.c"
 )
 
-set(XSCAL_CHAT_SOURCES
-    src/chat/chat_auth_file.cpp
-    src/chat/chat_callbacks.cpp
-    src/chat/chat_interface.cpp
-    src/chat/fcm_log.cpp
-    src/chat/chat_session.cpp
-    src/chat/chat_types.cpp
-    src/chat/relay_connection.cpp
-    src/chat/relay_protocol.cpp
-    src/chat/scaleform_payload.cpp
-)
-
 set(XSCAL_CORE_SOURCES
-    ${XSCAL_CHAT_SOURCES}
     "${XSCAL_YYJSON_DIR}/yyjson.c"
     ${XSCAL_LIBDEFLATE_SOURCES}
     src/address/address_library.cpp
@@ -58,15 +51,21 @@ set(XSCAL_CORE_SOURCES
     src/archive/archive_stream_hook.cpp
     src/archive/texture_stream_hook.cpp
     src/common/json.cpp
+    src/common/log_line.cpp
     src/api/json_interface.cpp
     src/api/mod_storage.cpp
     src/api/file_command_service.cpp
+    src/api/event_values.cpp
+    src/api/events.cpp
     src/api/game_objects.cpp
+    src/api/ui_events.cpp
     src/api/internal/enemy_meter_data.cpp
     src/api/internal/enemy_meter_native.cpp
     src/api/internal/stealth_meter_data.cpp
     src/api/scaleform_callbacks.cpp
     src/api/scaleform_movie_interface.cpp
+    src/api/scaleform_payload.cpp
+    src/input/hotkey_table.cpp
     src/input/input_state.cpp
     src/datamanager/pip_boy_stats_effects_provider.cpp
     src/datamanager/active_effect_snapshot.cpp
@@ -89,13 +88,20 @@ set(XSCAL_CORE_SOURCES
     src/datamanager/pip_boy_collections_snapshot.cpp
     src/datamanager/pip_boy_special_snapshot.cpp
     src/datamanager/server_info.cpp
+    src/datamanager/feed_changes.cpp
+    src/datamanager/ui_feed_reader.cpp
+    src/datamanager/ui_feeds.cpp
     src/platform/diagnostics.cpp
     src/platform/native_access.cpp
     src/platform/rtti_vtables.cpp
     src/platform/win32_file.cpp
     src/plugins/plugins.cpp
+    src/plugins/banned_imports.cpp
+    src/plugins/pe_file.cpp
+    src/plugins/plugin_imports.cpp
     src/modules/framegen/framegen_pack.cpp
     src/plugins/plugin_info.cpp
+    src/plugins/plugin_links.cpp
     src/plugins/plugin_signature.cpp
     src/hook/movie_root_hook.cpp
     src/hook/movie_root_router.cpp
@@ -105,11 +111,16 @@ set(XSCAL_CORE_SOURCES
     src/input/xinput_hook.cpp
     src/modules/core/ba2_mod_list.cpp
     src/modules/core/ba2_mod_switch.cpp
+    src/modules/core/call_timing.cpp
+    src/modules/core/gpu_load.cpp
     src/modules/core/core_module.cpp
     src/modules/core/embedded_swf.cpp
     src/modules/core/frame_timing.cpp
     src/modules/core/game_font.cpp
     src/modules/core/game_language.cpp
+    src/modules/core/hotkey_page.cpp
+    src/modules/core/hud_mod_list.cpp
+    src/modules/core/hud_mod_loader.cpp
     src/modules/core/hud_mod_reload.cpp
     src/modules/core/loading_screen.cpp
     src/modules/core/logo_animation.cpp
@@ -117,9 +128,11 @@ set(XSCAL_CORE_SOURCES
     src/modules/core/memory_counters.cpp
     src/modules/core/menu_music.cpp
     src/modules/core/music_location.cpp
+    src/modules/core/music_player.cpp
     src/modules/core/perf_panel.cpp
     src/modules/core/perf_panel_blend.cpp
     src/modules/core/perf_panel_paint.cpp
+    src/modules/core/perk_cards.cpp
     src/modules/core/plugin_picture.cpp
     src/modules/core/plugin_settings_menu.cpp
     src/modules/core/world_join.cpp
@@ -130,24 +143,39 @@ set(XSCAL_CORE_SOURCES
     src/sync/proto_sync_interface.cpp
     src/sync/steam_lobby.cpp
     src/sync/world_players.cpp
+    src/sync/friend_platforms.cpp
     src/sync/joined_server.cpp
     src/scaleform/value.cpp
     src/scaleform/bridge_attachment.cpp
+    src/scaleform/calling_swf.cpp
     src/scaleform/native_handler.cpp
     src/config/config.cpp
     src/config/target_profile.cpp
     src/hook/vtable_hook.cpp
 )
 
+if(XSCAL_CONSOLE OR XSCAL_DEV_BUILD)
+    list(APPEND XSCAL_CORE_SOURCES
+        src/modules/console/console.cpp
+        src/modules/console/console_commands.cpp
+        src/modules/console/console_paint.cpp
+        src/modules/console/console_print.cpp)
+    add_compile_definitions(XSCAL_CONSOLE=1)
+endif()
+
 set(XSCAL_SEH_SOURCES
     src/api/internal/enemy_meter_native.cpp
     src/api/scaleform_movie_interface.cpp
     src/datamanager/active_effect_snapshot.cpp
+    src/datamanager/feed_changes.cpp
+    src/datamanager/ui_feed_reader.cpp
     src/hook/movie_root_router.cpp
     src/input/xinput_hook.cpp
+    src/modules/console/console_print.cpp
     src/platform/native_access.cpp
     src/platform/rtti_vtables.cpp
     src/plugins/plugins.cpp
+    src/scaleform/calling_swf.cpp
     src/scaleform/native_handler.cpp
 )
 set_source_files_properties(${XSCAL_SEH_SOURCES} PROPERTIES
@@ -230,7 +258,7 @@ set(XSCAL_VERSION "${XSCAL_VERSION_MAJOR}.${XSCAL_VERSION_MINOR}.${XSCAL_VERSION
 if(XSCAL_DEV_BUILD)
     set(XSCAL_FILE_DESCRIPTION "xScal development build for Fallout 76 plugin authors")
 else()
-    set(XSCAL_FILE_DESCRIPTION "xScal Scaleform extender and plugin loader for Fallout 76")
+    set(XSCAL_FILE_DESCRIPTION "xScal Framework")
 endif()
 configure_file(src/dxgi_version.rc.in "${XSCAL_BUILD_INFO_DIR}/dxgi_version.rc" @ONLY)
 
@@ -273,7 +301,6 @@ target_link_libraries(dxgi PRIVATE
     hid
     setupapi
     winhttp
-    crypt32
     comctl32
     shell32
     ole32
@@ -286,4 +313,24 @@ target_link_options(dxgi PRIVATE /OPT:REF /OPT:ICF)
 set_source_files_properties(${XSCAL_LIBDEFLATE_SOURCES} PROPERTIES
     COMPILE_OPTIONS "/O2;/w")
 set_target_properties(dxgi PROPERTIES PREFIX "" OUTPUT_NAME "dxgi")
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    set_source_files_properties("${XSCAL_YYJSON_DIR}/yyjson.c" PROPERTIES
+        COMPILE_OPTIONS "$<IF:$<CONFIG:MinSizeRel>,/clang:-Oz,/O2>")
+    # full LTO is about 9 KB smaller than the ThinLTO CMake picks
+    target_compile_options(dxgi PRIVATE
+        $<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:$<$<CONFIG:MinSizeRel>:/clang:-Oz>;-flto>)
+    if(XSCAL_FH4 AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        find_program(XSCAL_PYTHON python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+        set(XSCAL_FH4_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fh4")
+        set(XSCAL_FH4_LINKER "${XSCAL_PYTHON};-B;${XSCAL_FH4_DIR}/link.py")
+        set(XSCAL_FH4_SCRIPTS
+            "${XSCAL_FH4_DIR}/check.py"
+            "${XSCAL_FH4_DIR}/convert.py"
+            "${XSCAL_FH4_DIR}/link.py")
+        set_target_properties(dxgi PROPERTIES
+            CXX_LINKER_LAUNCHER "${XSCAL_FH4_LINKER}"
+            LINK_DEPENDS "${XSCAL_FH4_SCRIPTS}")
+    endif()
+endif()
 add_dependencies(dxgi xscal_build_info)

@@ -91,6 +91,7 @@ package
          this.window.writeEnabled = this.writeEnabled;
          this.window.readPlugins = this.readPlugins;
          this.window.writeOption = this.writeOption;
+         this.window.readDescription = this.readDescription;
          this.window.onEscape = this.onEscapePressed;
          this.addChild(this.window);
          this.input = new KeyInput(this);
@@ -204,6 +205,19 @@ package
          {
          }
          return false;
+      }
+
+      private function readDescription(pluginId:String, optionId:String) : String
+      {
+         try
+         {
+            var answer:* = this.__SFCodeObj.call("Plugins.GetOptionDescription",pluginId,optionId);
+            return answer is String ? answer : "";
+         }
+         catch(failure:Error)
+         {
+         }
+         return "";
       }
 
       private function onEnterFrame(event:Event) : void

@@ -4,20 +4,28 @@
 #include "api/game_objects.hpp"
 #include "api/internal/enemy_meter_data.hpp"
 #include "api/internal/stealth_meter_data.hpp"
-#include "chat/fcm_log.hpp"
-#include "chat/scaleform_payload.hpp"
+#include "api/scaleform_payload.hpp"
+#include "api/ui_events.hpp"
+#include "common/ascii_case.hpp"
 #include "common/json.hpp"
+#include "common/log_line.hpp"
 #include "config/config.h"
 #include "datamanager/pip_boy_providers.hpp"
 #include "datamanager/pip_boy_stats_effects_provider.hpp"
 #include "datamanager/player_map_position_provider.hpp"
 #include "datamanager/server_info.hpp"
+#include "datamanager/ui_feeds.hpp"
 #include "hook/movie_root_hook.hpp"
+#include "input/hotkey_table.hpp"
 #include "input/input_state.hpp"
+#include "modules/core/call_timing.hpp"
+#include "modules/core/music_player.hpp"
+#include "modules/core/perk_cards.hpp"
 #include "modules/core/world_join.hpp"
 #include "platform/diagnostics.hpp"
 #include "xscal/plugin_api.h"
 #include "plugins/plugins.hpp"
+#include "scaleform/calling_swf.hpp"
 #include "scaleform/native_handler.hpp"
 #include "scaleform/scaleform_layout.hpp"
 
@@ -34,9 +42,11 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace sf {
 namespace {
@@ -69,6 +79,34 @@ constexpr std::string_view kPendingPipBoyInventoryPayload =
     R"json({"status":"pending","reason":"inventory"})json";
 constexpr std::string_view kPendingPipBoyCollectionsPayload =
     R"json({"status":"pending","reason":"collections"})json";
+constexpr std::string_view kPendingHudStatePayload =
+    R"json({"status":"pending","reason":"hud_state"})json";
+constexpr std::string_view kPendingCharacterPayload =
+    R"json({"status":"pending","reason":"character"})json";
+constexpr std::string_view kPendingTeamMembersPayload =
+    R"json({"status":"pending","reason":"team_members"})json";
+constexpr std::string_view kPendingPublicTeamsPayload =
+    R"json({"status":"pending","reason":"public_teams"})json";
+constexpr std::string_view kPendingNameplatesPayload =
+    R"json({"status":"pending","reason":"nameplates"})json";
+constexpr std::string_view kPendingHudInventoryPayload =
+    R"json({"status":"pending","reason":"hud_inventory"})json";
+constexpr std::string_view kPendingFriendsPayload =
+    R"json({"status":"pending","reason":"friends"})json";
+constexpr std::string_view kPendingMapMarkersPayload =
+    R"json({"status":"pending","reason":"map_markers"})json";
+constexpr std::string_view kPendingMapPlayersPayload =
+    R"json({"status":"pending","reason":"map_players"})json";
+constexpr std::string_view kPendingTrackedQuestsPayload =
+    R"json({"status":"pending","reason":"tracked_quests"})json";
+constexpr std::string_view kPendingActivitiesPayload =
+    R"json({"status":"pending","reason":"activities"})json";
+constexpr std::string_view kPendingChallengesPayload =
+    R"json({"status":"pending","reason":"challenges"})json";
+constexpr std::string_view kPendingSeasonPayload =
+    R"json({"status":"pending","reason":"season"})json";
+constexpr std::string_view kPendingPetPayload =
+    R"json({"status":"pending","reason":"pet"})json";
 constexpr std::string_view kPendingWorldPayload =
     R"json({"status":"pending","reason":"world"})json";
 constexpr std::string_view kUnavailableWorldPayload =
@@ -271,14 +309,14 @@ struct ScaleformCallbackDefinition final {
     const ScaleformCallbackTargets&) noexcept {
     call.result->SetBoolean(false);
 
-    chat::ScaleformPayload payload{call};
+    ScaleformPayload payload{call};
     std::string vendor;
     std::string message;
     if (!payload.IsObject() ||
         payload.ReadString("vendor", vendor) !=
-            chat::PayloadMemberStatus::Found ||
+            PayloadMemberStatus::Found ||
         payload.ReadString("message", message) !=
-            chat::PayloadMemberStatus::Found) {
+            PayloadMemberStatus::Found) {
         return true;
     }
 
@@ -292,7 +330,7 @@ struct ScaleformCallbackDefinition final {
     }
 
     std::string line;
-    if (!chat::BuildChatLogLine(prefix, message, line)) {
+    if (!BuildLogLine(prefix, message, line)) {
         return true;
     }
     DiagnosticLog(line.c_str());
@@ -380,24 +418,10 @@ using StealthMeterRequest =
 [[nodiscard]] bool HandleEnemyMeter(
     const ScaleformCall& call,
     const ScaleformCallbackTargets&) noexcept {
-    EnemyMeterRequest request;
-    (void)VisitTrackedMovieRoots(
-        call.movie,
-        &ReadMeter<
-            enemy_meter::ReadStatus,
-            enemy_meter::Snapshot,
-            &enemy_meter::ReadSnapshot>,
-        &request);
-    if (request.status != enemy_meter::ReadStatus::Target) {
-        return call.result->SetString(kNoEnemyTargetPayload);
-    }
-
-    (void)enemy_meter::ReadNativeResistances(
-        request.snapshot.resistances);
     std::string payload;
-    if (!enemy_meter::BuildPayload(request.snapshot, payload)) {
-        return call.result->SetString(kNoEnemyTargetPayload);
-    }
+    // call.movie is not a MovieRoot, so every other open movie was asked first
+    // ReadTargetJson(call.movie, payload);
+    ReadTargetJson(call.movieRoot, payload);
     return call.result->SetString(payload);
 }
 
@@ -406,7 +430,8 @@ using StealthMeterRequest =
     const ScaleformCallbackTargets&) noexcept {
     StealthMeterRequest request;
     (void)VisitTrackedMovieRoots(
-        call.movie,
+        // call.movie,
+        call.movieRoot,
         &ReadMeter<
             stealth_meter::ReadStatus,
             stealth_meter::Snapshot,
@@ -574,6 +599,49 @@ template <datamanager::ServerReadStatus (*kBuildJson)(std::string&) noexcept>
     }
 }
 
+[[nodiscard]] bool HandleServerLeave(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    if (!modules::CanLeaveWorld()) {
+        return call.result->SetString(kUnavailableWorldPayload);
+    }
+    if (modules::IsWorldJoinPending()) {
+        return call.result->SetString(R"json({"status":"error","reason":"join_in_progress"})json");
+    }
+    bool inWorld = false;
+    switch (datamanager::ReadInWorld(inWorld)) {
+        case datamanager::ServerReadStatus::Delivered:
+            break;
+        case datamanager::ServerReadStatus::Pending:
+            return call.result->SetString(kPendingWorldPayload);
+        default:
+            return call.result->SetString(kUnavailableWorldPayload);
+    }
+    if (!inWorld) {
+        return call.result->SetString(R"json({"status":"error","reason":"not_in_world"})json");
+    }
+    return call.result->SetString(modules::RequestWorldLeave() ?
+        std::string_view{R"json({"status":"queued"})json"} : kUnavailableWorldPayload);
+}
+
+// first rule of Perks.Equip: it's not in the API reference
+template <std::string (*Change)(std::vector<std::uint16_t>) noexcept>
+[[nodiscard]] bool HandlePerkCards(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::string_view text;
+    std::vector<std::uint16_t> ids;
+    try {
+        if (!TryGetScaleformStringArgument(call, 1, text, 768) ||
+            !modules::ParsePerkCardIds(text, ids)) {
+            return call.result->SetString(kInvalidRequestPayload);
+        }
+    } catch (...) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    return call.result->SetString(Change(std::move(ids)));
+}
+
 // Writes a Game.* provider result: the JSON, or the status payload the
 // request returned.
 // The JSON a Game.* call returns for status: the provider's payload when it
@@ -639,14 +707,206 @@ template <auto kProvider, const std::string_view& kPendingPayload>
         &ReadPipBoyProviderJson<kProvider, kPendingPayload>);
 }
 
+// Same for a Game.* call made of the game's menu feeds.
+template <auto kRead, const std::string_view& kPendingPayload>
+[[nodiscard]] std::string_view ReadUiFeedJson(
+    datamanager::PipBoyProviders&,
+    std::string& payload) noexcept {
+    switch (kRead(payload)) {
+        case datamanager::FeedReadStatus::Delivered:
+            return payload;
+        case datamanager::FeedReadStatus::Pending:
+            return kPendingPayload;
+        default:
+            return kUnavailableWorldPayload;
+    }
+}
+
+template <auto kRead, const std::string_view& kPendingPayload>
+[[nodiscard]] bool HandleUiFeeds(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    return WriteProviderJson(call, targets.pipBoy, &ReadUiFeedJson<kRead, kPendingPayload>);
+}
+
+[[nodiscard]] bool SendUiEventCall(const ScaleformCall& call, std::string_view json) noexcept {
+    switch (SendUiEvent(call.movieRoot, json)) {
+        case UiEventResult::Sent:
+            return call.result->SetString(R"json({"status":"sent"})json");
+        case UiEventResult::Unavailable:
+            return call.result->SetString(kUnavailableWorldPayload);
+        default:
+            return call.result->SetString(R"json({"status":"error","reason":"failed"})json");
+    }
+}
+
+// Calls with one number: the event type and the name of its parameter.
+struct NumberEvent final {
+    std::string_view type;
+    std::string_view parameter;
+    std::uint32_t maximum;
+};
+
+constexpr NumberEvent kJoinTeamEvent{
+    "SocialData::JoinPublicTeam", "teamId", (std::numeric_limits<std::uint32_t>::max)()};
+// The game keeps only the low byte of a team type.
+constexpr NumberEvent kCreateTeamEvent{"SocialData::CreatePublicTeam", "teamType", 0xFF};
+constexpr NumberEvent kChangeTeamTypeEvent{"SocialData::ChangePublicTeamType", "teamType", 0xFF};
+constexpr NumberEvent kExecuteActivityEvent{
+    "RecentActivityData::ExecuteAction", "id", (std::numeric_limits<std::uint32_t>::max)()};
+
+template <const NumberEvent& kEvent>
+[[nodiscard]] bool HandleNumberEvent(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::uint32_t number{};
+    if (!TryGetUnsignedArgument(call, 1, kEvent.maximum, false, number)) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    std::string json;
+    return BuildNumberEventJson(kEvent.type, kEvent.parameter, number, json) &&
+        SendUiEventCall(call, json);
+}
+
+[[nodiscard]] bool HandleTeamLeave(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    // The game ignores the event without an ID, and refreshes its social menu with it.
+    const std::uint64_t accountId = datamanager::ReadLocalAccountId();
+    if (accountId == 0) {
+        return call.result->SetString(R"json({"status":"error","reason":"not_in_world"})json");
+    }
+    std::string json;
+    return BuildLeaveTeamEventJson(accountId, json) && SendUiEventCall(call, json);
+}
+
+struct TextEvent final {
+    std::string_view type;
+    std::string_view parameter;
+    std::size_t maximumLength;
+};
+
+constexpr TextEvent kShowMessageEvent{"GlobalFunc::showHUDMessage", "text", 512};
+constexpr TextEvent kPlaySoundEvent{"GlobalFunc::playMenuSound", "soundID", 128};
+
+template <const TextEvent& kEvent>
+[[nodiscard]] bool HandleTextEvent(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::string_view text;
+    if (!TryGetScaleformStringArgument(call, 1, text, kEvent.maximumLength + 1) || text.empty()) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    std::string json;
+    return BuildTextEventJson(kEvent.type, kEvent.parameter, text, json) &&
+        SendUiEventCall(call, json);
+}
+
+// 0 to 1, as an int, uint or Number.
+[[nodiscard]] bool TryGetVolumeArgument(
+    const ScaleformCall& call,
+    std::size_t argumentIndex,
+    float& volume) noexcept {
+    if (argumentIndex >= call.argumentCount) {
+        return false;
+    }
+    double number{};
+    std::uint32_t whole{};
+    if (TryGetUnsignedArgument(call, argumentIndex, 1, true, whole)) {
+        number = whole;
+    } else if (call.values != nullptr) {
+        const XScalScaleformValue& value = call.values[argumentIndex];
+        if (value.type != XSCAL_SCALEFORM_VALUE_NUMBER) {
+            return false;
+        }
+        number = value.value.numberValue;
+    } else if (call.arguments != nullptr) {
+        const auto candidates = ReadArgumentCandidates(
+            static_cast<const std::byte*>(call.arguments) +
+            argumentIndex * layout::kFunctionArgumentSize);
+        const auto isNumber = [](const auto& candidate) {
+            return (static_cast<std::uint8_t>(candidate.type) & layout::kTypeMask) ==
+                layout::kNumberType;
+        };
+        if (!isNumber(candidates.primary) && !isNumber(candidates.fallback)) {
+            return false;
+        }
+        const std::uint64_t payload = isNumber(candidates.primary)
+            ? candidates.primary.payload : candidates.fallback.payload;
+        std::memcpy(&number, &payload, sizeof(number));
+    }
+    // also false for NaN
+    if (!(number >= 0.0 && number <= 1.0)) {
+        return false;
+    }
+    volume = static_cast<float>(number);
+    return true;
+}
+
+[[nodiscard]] bool HandlePlayMusic(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::string_view text;
+    float volume = 1.0F;
+    bool loop = false;
+    bool muteGameMusic = false;
+    if (!TryGetScaleformStringArgument(call, 1, text, MAX_PATH + 8) ||
+        (call.argumentCount > 2 && !TryGetVolumeArgument(call, 2, volume)) ||
+        (call.argumentCount > 3 && !TryGetBooleanArgument(call, 3, loop)) ||
+        (call.argumentCount > 4 && !TryGetBooleanArgument(call, 4, muteGameMusic))) {
+        return call.result->SetString(kInvalidRequestPayload);
+    }
+    try {
+        std::string path;
+        if (!modules::ReadMusicPath(text, path)) {
+            return call.result->SetString(kInvalidRequestPayload);
+        }
+        switch (modules::PlayMusic(path, volume, loop, muteGameMusic)) {
+            case modules::MusicResult::Playing:
+                return call.result->SetString(R"json({"status":"playing"})json");
+            case modules::MusicResult::NotReady:
+                return call.result->SetString(R"json({"status":"error","reason":"not_ready"})json");
+            case modules::MusicResult::Unavailable:
+                break;
+        }
+    } catch (...) {
+        return false;
+    }
+    return call.result->SetString(R"json({"status":"unavailable"})json");
+}
+
+[[nodiscard]] bool HandleStopMusic(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    std::uint32_t fadeMilliseconds = 500;
+    if (call.argumentCount > 1 &&
+        !TryGetUnsignedArgument(
+            call, 1, (std::numeric_limits<std::uint16_t>::max)(), true, fadeMilliseconds)) {
+        call.result->SetBoolean(false);
+        return true;
+    }
+    call.result->SetBoolean(
+        modules::StopMusic(static_cast<std::uint16_t>(fadeMilliseconds)));
+    return true;
+}
+
+[[nodiscard]] bool HandleIsMusicPlaying(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    call.result->SetBoolean(modules::IsMusicPlaying());
+    return true;
+}
+
 struct GameObjectSource final {
     std::string_view name;
     std::string_view (*readJson)(
         datamanager::PipBoyProviders& providers,
         std::string& payload) noexcept;
+    // For calls without readJson.
+    ScaleformCallbackHandler callback{};
 };
 
-// The Game.* calls Game.GetAS3Object accepts. The index is the cache slot.
+// The calls Game.GetAS3Object and callAsObject return objects for. The index is the cache slot.
 constexpr std::array kGameObjectSources{
     GameObjectSource{
         "Game.Clock",
@@ -688,6 +948,59 @@ constexpr std::array kGameObjectSources{
         &ReadPipBoyProviderJson<
             &datamanager::PipBoyProviders::status,
             kPendingPipBoyStatusPayload>},
+    GameObjectSource{
+        "Game.GetHUDState",
+        &ReadUiFeedJson<&datamanager::ReadHudState, kPendingHudStatePayload>},
+    GameObjectSource{
+        "Game.GetCharacter",
+        &ReadUiFeedJson<&datamanager::ReadCharacter, kPendingCharacterPayload>},
+    GameObjectSource{
+        "Team.GetMembers",
+        &ReadUiFeedJson<&datamanager::ReadTeamMembers, kPendingTeamMembersPayload>},
+    GameObjectSource{
+        "Team.GetPublicTeams",
+        &ReadUiFeedJson<&datamanager::ReadPublicTeams, kPendingPublicTeamsPayload>},
+    GameObjectSource{
+        "Game.GetNameplates",
+        &ReadUiFeedJson<&datamanager::ReadNameplates, kPendingNameplatesPayload>},
+    GameObjectSource{
+        "Game.GetMapMarkers",
+        &ReadUiFeedJson<&datamanager::ReadMapMarkers, kPendingMapMarkersPayload>},
+    GameObjectSource{
+        "Game.GetMapPlayers",
+        &ReadUiFeedJson<&datamanager::ReadMapPlayers, kPendingMapPlayersPayload>},
+    GameObjectSource{
+        "Game.GetTrackedQuests",
+        &ReadUiFeedJson<&datamanager::ReadTrackedQuests, kPendingTrackedQuestsPayload>},
+    GameObjectSource{
+        "Game.GetActivities",
+        &ReadUiFeedJson<&datamanager::ReadActivities, kPendingActivitiesPayload>},
+    GameObjectSource{
+        "Game.GetChallenges",
+        &ReadUiFeedJson<&datamanager::ReadChallenges, kPendingChallengesPayload>},
+    GameObjectSource{
+        "Game.GetSeason",
+        &ReadUiFeedJson<&datamanager::ReadSeason, kPendingSeasonPayload>},
+    GameObjectSource{
+        "Game.GetPet",
+        &ReadUiFeedJson<&datamanager::ReadPet, kPendingPetPayload>},
+    GameObjectSource{
+        "Game.GetFriends",
+        &ReadUiFeedJson<&datamanager::ReadFriends, kPendingFriendsPayload>},
+    GameObjectSource{
+        "Game.GetHUDInventory",
+        &ReadUiFeedJson<&datamanager::ReadHudInventory, kPendingHudInventoryPayload>},
+    GameObjectSource{"Game.Camera", nullptr, &HandleCamera},
+    GameObjectSource{"Game.GetEffects", nullptr, &HandleStatsEffects},
+    GameObjectSource{"Game.GetMapPosition", nullptr, &HandlePlayerMapPosition},
+    GameObjectSource{"Game.GetStealth", nullptr, &HandleStealthMeter},
+    GameObjectSource{"Game.GetTarget", nullptr, &HandleEnemyMeter},
+    GameObjectSource{
+        "Server.GetPlatforms", nullptr, &HandleServerRead<&datamanager::BuildPlatformsJson>},
+    GameObjectSource{
+        "Server.GetPlayers", nullptr, &HandleServerRead<&datamanager::BuildPlayersJson>},
+    GameObjectSource{
+        "Server.GetWorldId", nullptr, &HandleServerRead<&datamanager::BuildWorldIdJson>},
 };
 
 static_assert(kGameObjectSources.size() == kGameObjectSlotCount);
@@ -712,8 +1025,49 @@ struct GameObjectRequest final {
     return true;
 }
 
-// Game.GetAS3Object(name): the result of the Game.* call name as an
-// ActionScript object instead of a JSON string.
+[[nodiscard]] const GameObjectSource* FindGameObjectSource(std::string_view name) noexcept {
+    const auto source = std::find_if(
+        kGameObjectSources.begin(),
+        kGameObjectSources.end(),
+        [name](const GameObjectSource& entry) { return entry.name == name; });
+    return source != kGameObjectSources.end() ? &*source : nullptr;
+}
+
+// Without data the JSON is only a status. callAsObject returns nothing then.
+[[nodiscard]] bool WriteGameObject(
+    const GameObjectSource& source,
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets,
+    bool skipsStatus) noexcept {
+    std::string payload = std::move(providerPayloadBuffer);
+    payload.clear();
+    ScaleformResult text;
+    std::string_view json = kInvalidRequestPayload;
+    if (source.readJson != nullptr) {
+        json = source.readJson(targets.pipBoy, payload);
+    } else {
+        ScaleformCall textCall = call;
+        textCall.result = &text;
+        if (source.callback(textCall, targets) && text.kind == ScaleformResultKind::String) {
+            json = text.stringValue;
+        }
+    }
+    bool written = skipsStatus && json.starts_with(R"json({"status":)json");
+    if (!written) {
+        GameObjectRequest request{
+            static_cast<std::size_t>(&source - kGameObjectSources.data()),
+            json,
+            call.result,
+        };
+        // written = VisitMovieRoot(call.movie, &WriteGameObjectResult, &request);
+        written = VisitMovieRoot(call.movieRoot, &WriteGameObjectResult, &request);
+    }
+    providerPayloadBuffer = std::move(payload);
+    return written;
+}
+
+// Game.GetAS3Object(name): the result of the call name as an ActionScript
+// object instead of a JSON string.
 [[nodiscard]] bool HandleGameObject(
     const ScaleformCall& call,
     const ScaleformCallbackTargets& targets) noexcept {
@@ -727,24 +1081,24 @@ struct GameObjectRequest final {
             name)) {
         return false;
     }
-    const auto source = std::find_if(
-        kGameObjectSources.begin(),
-        kGameObjectSources.end(),
-        [name](const GameObjectSource& entry) { return entry.name == name; });
-    if (source == kGameObjectSources.end()) {
-        return false;
-    }
-    std::string payload = std::move(providerPayloadBuffer);
-    payload.clear();
-    GameObjectRequest request{
-        static_cast<std::size_t>(source - kGameObjectSources.begin()),
-        source->readJson(targets.pipBoy, payload),
-        call.result,
-    };
-    const bool written =
-        VisitMovieRoot(call.movie, &WriteGameObjectResult, &request);
-    providerPayloadBuffer = std::move(payload);
-    return written;
+    const GameObjectSource* const source = FindGameObjectSource(name);
+    return source != nullptr && WriteGameObject(*source, call, targets, false);
+}
+
+void NotePolls(const ScaleformCall& call, std::span<const std::uint8_t> keys) noexcept {
+    if (!hotkeys::IsPollingWatched())
+        return;
+    SwfName name;
+    const std::string_view caller = CallingMod(call.thisObject, name);
+    for (const std::uint8_t key : keys)
+        hotkeys::NotePoll(caller, key);
+}
+
+[[nodiscard]] std::uint8_t UserKey(const ScaleformCall& call, std::uint8_t key) noexcept {
+    if (!hotkeys::IsChanged(key))
+        return key;
+    SwfName name;
+    return hotkeys::KeyFor(CallingMod(call.thisObject, name), key);
 }
 
 using KeyOperation = bool (InputState::*)(std::uint8_t) noexcept;
@@ -755,8 +1109,22 @@ using KeyOperation = bool (InputState::*)(std::uint8_t) noexcept;
     KeyOperation operation) noexcept {
     std::uint8_t key{};
     const bool succeeded = TryGetVirtualKeyArgument(call, key) &&
-        (targets.input.*operation)(key);
+        (targets.input.*operation)(UserKey(call, key));
     call.result->SetBoolean(succeeded);
+    return true;
+}
+
+[[nodiscard]] bool HandleIsKeyPressed(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    std::uint8_t key{};
+    call.result->SetBoolean(false);
+    if (!TryGetVirtualKeyArgument(call, key)) {
+        return true;
+    }
+    NotePolls(call, {&key, 1});
+    call.result->SetBoolean(!hotkeys::IsPollingPaused() &&
+        targets.input.IsKeyPressed(key, UserKey(call, key)));
     return true;
 }
 
@@ -765,6 +1133,91 @@ template <KeyOperation kOperation>
     const ScaleformCall& call,
     const ScaleformCallbackTargets& targets) noexcept {
     return RunKeyOperation(call, targets, kOperation);
+}
+
+template <bool kRegister>
+[[nodiscard]] bool HandleKeyRegistration(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    std::uint8_t key{};
+    const bool succeeded = TryGetVirtualKeyArgument(call, key) &&
+        (kRegister ? targets.input.RegisterKey(key) : targets.input.UnregisterKey(key));
+    call.result->SetBoolean(succeeded);
+    if (succeeded) {
+        SwfName name;
+        const std::string_view user = CallingMod(call.thisObject, name);
+        if constexpr (kRegister) {
+            hotkeys::NoteKey(user, key);
+        } else {
+            hotkeys::ForgetKey(user, key);
+        }
+    }
+    return true;
+}
+
+// Input.SetHotkey(mod, action, key, modifiers = 0, buttons = 0)
+[[nodiscard]] bool HandleSetHotkey(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets&) noexcept {
+    call.result->SetBoolean(false);
+    std::string_view mod;
+    std::string_view action;
+    std::uint32_t key{};
+    std::uint32_t modifiers{};
+    std::uint32_t buttons{};
+    if (!TryGetScaleformStringArgument(call, 1, mod, hotkeys::kLongestText + 1) ||
+        !TryGetScaleformStringArgument(call, 2, action, hotkeys::kLongestText + 1) ||
+        !TryGetUnsignedArgument(call, 3, 0xFF, true, key) ||
+        (call.argumentCount > 4 && !TryGetUnsignedArgument(call, 4, 7, true, modifiers)) ||
+        (call.argumentCount > 5 && !TryGetUnsignedArgument(call, 5, 0xFFFF, true, buttons))) {
+        return true;
+    }
+    try {
+        SwfName name;
+        call.result->SetBoolean(hotkeys::Set({
+            std::string{mod},
+            std::string{action},
+            static_cast<std::uint8_t>(key),
+            static_cast<std::uint8_t>(modifiers),
+            static_cast<std::uint16_t>(buttons),
+            std::string{CallingMod(call.thisObject, name)}}));
+    } catch (...) {
+    }
+    return true;
+}
+
+// Any bad key code makes the whole result 0, so a typo shows up right away.
+[[nodiscard]] bool HandleGetPressedKeys(
+    const ScaleformCall& call,
+    const ScaleformCallbackTargets& targets) noexcept {
+    call.result->SetUInt32(0);
+    std::array<std::uint8_t, 32> keys{};
+    // argument 0 is the call name
+    if (call.argumentCount < 2 || call.argumentCount - 1 > keys.size()) {
+        return true;
+    }
+    const std::size_t keyCount = call.argumentCount - 1;
+    for (std::size_t index = 0; index < keyCount; ++index) {
+        std::uint32_t key{};
+        if (!TryGetUnsignedArgument(
+                call,
+                index + 1,
+                (std::numeric_limits<std::uint8_t>::max)(),
+                false,
+                key)) {
+            return true;
+        }
+        keys[index] = static_cast<std::uint8_t>(key);
+    }
+    NotePolls(call, {keys.data(), keyCount});
+    for (std::size_t index = 0; index < keyCount; ++index) {
+        keys[index] = UserKey(call, keys[index]);
+    }
+    if (!hotkeys::IsPollingPaused()) {
+        call.result->SetUInt32(
+            targets.input.PressedKeyBits({keys.data(), keyCount}));
+    }
+    return true;
 }
 
 [[nodiscard]] bool HandleClearKeys(
@@ -877,7 +1330,9 @@ template <GamepadAnalogOperation kOperation>
 [[nodiscard]] bool HandleBeginInput(
     const ScaleformCall& call,
     const ScaleformCallbackTargets& targets) noexcept {
-    const std::uint32_t sessionId = targets.input.BeginTextInput();
+    SwfName name;
+    const std::uint32_t sessionId =
+        targets.input.BeginTextInput(call.movieRoot, CallingMod(call.thisObject, name));
     if (sessionId == 0) {
         return call.result->SetString(
             R"({"success":false,"error":"input_unavailable"})");
@@ -1238,14 +1693,14 @@ void AppendDebugLogValue(
                 continue;
             }
             AppendDebugLogValue(value, text);
-            if (text.size() >= chat::kMaximumFcmLogLineBytes) {
+            if (text.size() >= kMaximumLogLineBytes) {
                 break;
             }
         }
 
-        // reuse the chat line cleanup, it already strips control chars and trims
+        // strips control chars and trims
         std::string line;
-        if (!chat::BuildChatLogLine(kDebugLogPrefix, text, line)) {
+        if (!BuildLogLine(kDebugLogPrefix, text, line)) {
             DiagnosticLog("AS3: Debug.Log text is not valid UTF-8");
             return true;
         }
@@ -1258,6 +1713,7 @@ void AppendDebugLogValue(
 }
 
 constexpr std::array kScaleformCallbacks{
+    ScaleformCallbackDefinition{"Activity.Execute", &HandleNumberEvent<kExecuteActivityEvent>},
     ScaleformCallbackDefinition{"Debug.Log", &WriteDebugLog},
     ScaleformCallbackDefinition{"Game.Camera", &HandleCamera},
     ScaleformCallbackDefinition{
@@ -1267,20 +1723,52 @@ constexpr std::array kScaleformCallbacks{
             kPendingTimeDataPayload>},
     ScaleformCallbackDefinition{"Game.GetAS3Object", &HandleGameObject},
     ScaleformCallbackDefinition{
+        "Game.GetActivities",
+        &HandleUiFeeds<&datamanager::ReadActivities, kPendingActivitiesPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetChallenges",
+        &HandleUiFeeds<&datamanager::ReadChallenges, kPendingChallengesPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetCharacter",
+        &HandleUiFeeds<&datamanager::ReadCharacter, kPendingCharacterPayload>},
+    ScaleformCallbackDefinition{
         "Game.GetCollections",
         &HandlePipBoyProvider<
             &datamanager::PipBoyProviders::collections,
             kPendingPipBoyCollectionsPayload>},
+    ScaleformCallbackDefinition{"Game.GetEffects", &HandleStatsEffects},
+    ScaleformCallbackDefinition{
+        "Game.GetFriends",
+        &HandleUiFeeds<&datamanager::ReadFriends, kPendingFriendsPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetHUDInventory",
+        &HandleUiFeeds<&datamanager::ReadHudInventory, kPendingHudInventoryPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetHUDState",
+        &HandleUiFeeds<&datamanager::ReadHudState, kPendingHudStatePayload>},
     ScaleformCallbackDefinition{
         "Game.GetInventory",
         &HandlePipBoyProvider<
             &datamanager::PipBoyProviders::inventory,
             kPendingPipBoyInventoryPayload>},
     ScaleformCallbackDefinition{
+        "Game.GetMapMarkers",
+        &HandleUiFeeds<&datamanager::ReadMapMarkers, kPendingMapMarkersPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetMapPlayers",
+        &HandleUiFeeds<&datamanager::ReadMapPlayers, kPendingMapPlayersPayload>},
+    ScaleformCallbackDefinition{"Game.GetMapPosition", &HandlePlayerMapPosition},
+    ScaleformCallbackDefinition{
+        "Game.GetNameplates",
+        &HandleUiFeeds<&datamanager::ReadNameplates, kPendingNameplatesPayload>},
+    ScaleformCallbackDefinition{
         "Game.GetPerks",
         &HandlePipBoyProvider<
             &datamanager::PipBoyProviders::perks,
             kPendingPipBoyPerksPayload>},
+    ScaleformCallbackDefinition{
+        "Game.GetPet",
+        &HandleUiFeeds<&datamanager::ReadPet, kPendingPetPayload>},
     ScaleformCallbackDefinition{
         "Game.GetPlayerInfo",
         &HandlePipBoyProvider<
@@ -1292,6 +1780,9 @@ constexpr std::array kScaleformCallbacks{
             &datamanager::PipBoyProviders::quests,
             kPendingPipBoyQuestsPayload>},
     ScaleformCallbackDefinition{
+        "Game.GetSeason",
+        &HandleUiFeeds<&datamanager::ReadSeason, kPendingSeasonPayload>},
+    ScaleformCallbackDefinition{
         "Game.GetSpecial",
         &HandlePipBoyProvider<
             &datamanager::PipBoyProviders::special,
@@ -1301,6 +1792,11 @@ constexpr std::array kScaleformCallbacks{
         &HandlePipBoyProvider<
             &datamanager::PipBoyProviders::status,
             kPendingPipBoyStatusPayload>},
+    ScaleformCallbackDefinition{"Game.GetStealth", &HandleStealthMeter},
+    ScaleformCallbackDefinition{"Game.GetTarget", &HandleEnemyMeter},
+    ScaleformCallbackDefinition{
+        "Game.GetTrackedQuests",
+        &HandleUiFeeds<&datamanager::ReadTrackedQuests, kPendingTrackedQuestsPayload>},
     ScaleformCallbackDefinition{"GetXSRuntimeInfo", &HandleRuntimeInfo},
     ScaleformCallbackDefinition{"GetZFERuntimeInfo", &HandleRuntimeInfo},
     ScaleformCallbackDefinition{
@@ -1324,9 +1820,10 @@ constexpr std::array kScaleformCallbacks{
     ScaleformCallbackDefinition{
         "Input.EndMouseCapture",
         &HandleEndMouseCapture},
+    ScaleformCallbackDefinition{"Input.GetPressedKeys", &HandleGetPressedKeys},
     ScaleformCallbackDefinition{
         "Input.IsKeyPressed",
-        &HandleKeyOperation<&InputState::IsKeyPressed>},
+        &HandleIsKeyPressed},
     ScaleformCallbackDefinition{"Input.PollGamepad", &HandlePollGamepad},
     ScaleformCallbackDefinition{"Input.PollInput", &HandlePollInput},
     ScaleformCallbackDefinition{"Input.PollMouse", &HandlePollMouse},
@@ -1335,7 +1832,8 @@ constexpr std::array kScaleformCallbacks{
         &HandleGamepadOperation<&InputState::RegisterGamepadButtons>},
     ScaleformCallbackDefinition{
         "Input.RegisterKey",
-        &HandleKeyOperation<&InputState::RegisterKey>},
+        &HandleKeyRegistration<true>},
+    ScaleformCallbackDefinition{"Input.SetHotkey", &HandleSetHotkey},
     ScaleformCallbackDefinition{
         "Input.SuppressGamepadAnalog",
         &HandleGamepadAnalogOperation<&InputState::SuppressGamepadAnalog>},
@@ -1350,7 +1848,7 @@ constexpr std::array kScaleformCallbacks{
         &HandleGamepadOperation<&InputState::UnregisterGamepadButtons>},
     ScaleformCallbackDefinition{
         "Input.UnregisterKey",
-        &HandleKeyOperation<&InputState::UnregisterKey>},
+        &HandleKeyRegistration<false>},
     ScaleformCallbackDefinition{
         "Input.UnsuppressGamepadAnalog",
         &HandleGamepadAnalogOperation<&InputState::UnsuppressGamepadAnalog>},
@@ -1360,6 +1858,11 @@ constexpr std::array kScaleformCallbacks{
     ScaleformCallbackDefinition{
         "Input.UnsuppressKey",
         &HandleKeyOperation<&InputState::UnsuppressKey>},
+    ScaleformCallbackDefinition{"Perks.Equip", &HandlePerkCards<&modules::EquipPerkCards>},
+    ScaleformCallbackDefinition{"Perks.Unequip", &HandlePerkCards<&modules::UnequipPerkCards>},
+    ScaleformCallbackDefinition{
+        "Server.GetPlatforms",
+        &HandleServerRead<&datamanager::BuildPlatformsJson>},
     ScaleformCallbackDefinition{
         "Server.GetPlayers",
         &HandleServerRead<&datamanager::BuildPlayersJson>},
@@ -1367,6 +1870,22 @@ constexpr std::array kScaleformCallbacks{
         "Server.GetWorldId",
         &HandleServerRead<&datamanager::BuildWorldIdJson>},
     ScaleformCallbackDefinition{"Server.Join", &HandleServerJoin},
+    ScaleformCallbackDefinition{"Server.Leave", &HandleServerLeave},
+    ScaleformCallbackDefinition{"Team.ChangeType", &HandleNumberEvent<kChangeTeamTypeEvent>},
+    ScaleformCallbackDefinition{"Team.Create", &HandleNumberEvent<kCreateTeamEvent>},
+    ScaleformCallbackDefinition{
+        "Team.GetMembers",
+        &HandleUiFeeds<&datamanager::ReadTeamMembers, kPendingTeamMembersPayload>},
+    ScaleformCallbackDefinition{
+        "Team.GetPublicTeams",
+        &HandleUiFeeds<&datamanager::ReadPublicTeams, kPendingPublicTeamsPayload>},
+    ScaleformCallbackDefinition{"Team.Join", &HandleNumberEvent<kJoinTeamEvent>},
+    ScaleformCallbackDefinition{"Team.Leave", &HandleTeamLeave},
+    ScaleformCallbackDefinition{"UI.IsMusicPlaying", &HandleIsMusicPlaying},
+    ScaleformCallbackDefinition{"UI.PlayMusic", &HandlePlayMusic},
+    ScaleformCallbackDefinition{"UI.PlaySound", &HandleTextEvent<kPlaySoundEvent>},
+    ScaleformCallbackDefinition{"UI.ShowMessage", &HandleTextEvent<kShowMessageEvent>},
+    ScaleformCallbackDefinition{"UI.StopMusic", &HandleStopMusic},
     ScaleformCallbackDefinition{"log", &LogChatMessage},
     ScaleformCallbackDefinition{
         "writeBlockFile",
@@ -1410,6 +1929,7 @@ constexpr std::array kScaleformCallbacks{
     ScaleformCallbackDefinition{
         "writeVendorLogFile",
         &HandleQueuedFileWrite<FileCommand::WriteVendorLogFile>},
+    // The old names of Game.GetTarget, GetEffects, GetMapPosition, GetStealth and Clock.
     ScaleformCallbackDefinition{"xsGetEnemyMeterData", &HandleEnemyMeter},
     ScaleformCallbackDefinition{"xsGetPipboySTATSEffects", &HandleStatsEffects},
     ScaleformCallbackDefinition{"xsGetPlayerMapPosition", &HandlePlayerMapPosition},
@@ -1491,13 +2011,70 @@ bool ScaleformCallbackRouter::Dispatch(
         : DispatchPluginScaleform(name, call, pluginDispatch_);
 }
 
+void ReadTargetJson(void* movieRoot, std::string& json) noexcept {
+    EnemyMeterRequest request;
+    // The HUD's texts, only when the game's own record can't be read.
+    if (!enemy_meter::ReadNativeTarget(request.status, request.snapshot)) {
+        (void)VisitTrackedMovieRoots(
+            movieRoot,
+            &ReadMeter<
+                enemy_meter::ReadStatus,
+                enemy_meter::Snapshot,
+                &enemy_meter::ReadSnapshot>,
+            &request);
+    }
+    if (request.status == enemy_meter::ReadStatus::Target &&
+        enemy_meter::BuildPayload(request.snapshot, json)) {
+        return;
+    }
+    json = kNoEnemyTargetPayload;
+}
+
+std::string_view CallNameAt(std::size_t index) noexcept {
+    return index < kScaleformCallbacks.size() ? kScaleformCallbacks[index].name : std::string_view{};
+}
+
+std::size_t FindGameObjectSlot(std::string_view name) noexcept {
+    const GameObjectSource* const source = FindGameObjectSource(name);
+    return source != nullptr
+        ? static_cast<std::size_t>(source - kGameObjectSources.data())
+        : kGameObjectSlotCount;
+}
+
+bool ScaleformCallbackRouter::DispatchAsObject(
+    std::string_view name,
+    const ScaleformCall& call) const noexcept {
+    const GameObjectSource* const source = FindGameObjectSource(name);
+    if (source == nullptr) {
+        return Dispatch(name, call);
+    }
+    const ScaleformCallbackTargets targets{
+        fileCommands_,
+        input_,
+        statsEffects_,
+        playerMapPosition_,
+        pipBoy_,
+        targetKind_,
+    };
+    return WriteGameObject(*source, call, targets, true);
+}
+
 
 namespace {
 
 // These need the calling movie, or read AS3 objects in the HUD, which isn't
 // safe from whatever thread a plugin calls on.
 constexpr std::array kMovieOnlyCalls{
+    std::string_view{"Activity.Execute"},
     std::string_view{"Game.GetAS3Object"},
+    std::string_view{"Game.GetStealth"},
+    std::string_view{"Game.GetTarget"},
+    std::string_view{"Team.ChangeType"},
+    std::string_view{"Team.Create"},
+    std::string_view{"Team.Join"},
+    std::string_view{"Team.Leave"},
+    std::string_view{"UI.PlaySound"},
+    std::string_view{"UI.ShowMessage"},
     std::string_view{"log"},
     std::string_view{"xsGetEnemyMeterData"},
     std::string_view{"xsGetStealthMeterData"},
@@ -1616,6 +2193,60 @@ bool ScaleformCallbackRouter::DispatchNative(
 
 void SetNativeCallRouter(const ScaleformCallbackRouter* router) noexcept {
     nativeCallRouter.store(router, std::memory_order_release);
+}
+
+InputState* NativeCallInput() noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    return router != nullptr ? &router->Input() : nullptr;
+}
+
+std::string_view CallingMod(const void* thisObject, SwfName& name) noexcept {
+    std::string_view caller = ReadCallingSwf(thisObject, name);
+    if (caller.empty())
+        caller = timing::CallerName();
+    constexpr std::string_view kExtension = ".swf";
+    if (caller.size() > kExtension.size() &&
+        EqualsAsciiIgnoreCase(caller.substr(caller.size() - kExtension.size()), kExtension))
+        caller.remove_suffix(kExtension.size());
+    return caller.empty() ? "Other" : caller;
+}
+
+void EndMovieTextInput(void* movieRoot) noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    if (router != nullptr) {
+        router->Input().EndMovieTextInput(movieRoot);
+    }
+}
+
+bool ReadStatusJson(std::string& json) noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    return router != nullptr &&
+        router->PipBoy().status.Request(json, true) == datamanager::GameProviderRequestStatus::Delivered;
+}
+
+bool ReadEffectsJson(std::string& json) noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    std::shared_ptr<const std::string> effects;
+    if (router == nullptr ||
+        router->StatsEffects().Request(effects, true) != datamanager::StatsEffectsRequestStatus::Delivered) {
+        return false;
+    }
+    try {
+        json = *effects;
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+std::uint32_t FindStatusChangeNumber() noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    return router != nullptr ? router->PipBoy().status.FindChangeNumber() : 0;
+}
+
+std::uint32_t FindEffectsChangeNumber() noexcept {
+    const auto* const router = nativeCallRouter.load(std::memory_order_acquire);
+    return router != nullptr ? router->StatsEffects().FindChangeNumber() : 0;
 }
 
 const XScalCallsV1* NativeCallsInterface() noexcept {

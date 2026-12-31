@@ -26,7 +26,6 @@ public:
 
     [[nodiscard]] bool Start() noexcept;
     [[nodiscard]] bool IsStarted() const noexcept { return matchmaking_ != nullptr; }
-    [[nodiscard]] std::uint64_t LocalSteamId() const noexcept { return steamId_; }
 
     void Update(std::string_view name) noexcept;
     [[nodiscard]] bool IsInLobby() const noexcept { return step_ == Step::inLobby; }

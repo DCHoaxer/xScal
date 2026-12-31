@@ -14,7 +14,8 @@ struct XScalVersion final {
     std::uint8_t patch;
 };
 
-inline constexpr XScalVersion kXScalVersion{0, 6, 45};
+// inline constexpr XScalVersion kXScalVersion{0, 7, 46};
+inline constexpr XScalVersion kXScalVersion{0, 7, 47};
 
 inline constexpr std::size_t kMaximumScaleformComponentPaths = 16;
 inline constexpr std::size_t kMaximumScaleformComponentPathLength = 255;
@@ -30,16 +31,6 @@ struct ScaleformConfig final {
         return index < componentPathCount
             ? std::string_view{componentPaths[index].data()}
             : std::string_view{};
-    }
-};
-
-//Default ini chatconfig values, can be overridden by the user in the xscal.ini file
-struct ChatConfig final {
-    bool enabled{true};
-    char relayEndpoint[256]{"wss://falloutchatmod.com/relay"};
-
-    [[nodiscard]] std::string_view Endpoint() const noexcept {
-        return relayEndpoint;
     }
 };
 
@@ -64,6 +55,15 @@ struct PerfPanelConfig final {
     // A one-line FPS, CPU, GPU and memory strip shown while the panel is
     // closed. The panel's FPS OVERLAY row switches it and saves it here.
     bool overlay{false};
+    bool overlayTimings{false};
+    PerfPanelCorner overlayCorner{PerfPanelCorner::TopLeft};
+    // Pixels between that corner and the strip.
+    std::uint32_t overlayX{};
+    std::uint32_t overlayY{};
+};
+
+struct ConsoleConfig final {
+    bool enabled{false};
 };
 
 // Default ini address library values, can be overridden by the user in the xscal.ini file
@@ -95,12 +95,12 @@ struct XScalPriorityConfig final {
 inline constexpr XScalPriorityConfig kXScalPriority{};
 
 struct RuntimeConfig final {
-    ChatConfig chat{};
     ProtoSyncConfig protoSync{};
     AddressLibraryConfig addressLibrary{};
     XScalPriorityConfig xscalPriority{};
     ScaleformConfig scaleform{};
     PerfPanelConfig perfPanel{};
+    ConsoleConfig console{};
     bool loadedFromIni{};
 };
 
@@ -110,15 +110,14 @@ struct RuntimeConfig final {
 [[nodiscard]] bool ReadPerfPanelCorner(
     std::string_view value,
     PerfPanelCorner& corner) noexcept;
+[[nodiscard]] std::string_view PerfPanelCornerName(PerfPanelCorner corner) noexcept;
 [[nodiscard]] const RuntimeConfig& GetRuntimeConfig() noexcept;
 
-// Writes overlay=true or overlay=false into the [PerfPanel] section of
-// xscal.ini: the existing overlay line is replaced, or a new one is put under
-// the section heading; a missing section is added at the end. Every other
-// line is kept as it was. Returns false when the file could not be written.
-[[nodiscard]] bool SavePerfPanelOverlay(bool on) noexcept;
+// Writes name=value into [PerfPanel] of xscal.ini and leaves every other line alone.
+// False when the file could not be written.
+[[nodiscard]] bool SavePerfPanelSetting(std::string_view name, std::string_view value) noexcept;
 
-// The ini text SavePerfPanelOverlay writes for the text it read.
-[[nodiscard]] std::string WithPerfPanelOverlay(std::string_view text, bool on);
+[[nodiscard]] std::string WithPerfPanelSetting(
+    std::string_view text, std::string_view name, std::string_view value);
 
 }

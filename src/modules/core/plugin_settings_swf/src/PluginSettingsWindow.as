@@ -43,6 +43,11 @@ package
 
       private static const VISIBLE_OPTIONS:int = 11;
 
+      // Plugins with option descriptions show fewer rows; the text of the selected option takes the
+      // space below them. It does not open under the option itself: the mouse selects rows by
+      // hovering, and the rows below would move away from it.
+      private static const VISIBLE_OPTIONS_WITH_DESCRIPTIONS:int = 9;
+
       // The size the core module converts every picture to.
       private static const PICTURE_WIDTH:Number = 320;
 
@@ -75,6 +80,9 @@ package
       // (file, enabled): true when the choice was saved for the next game start.
       public var writeEnabled:Function;
 
+      // (pluginId, optionId): the description of the option, or "".
+      public var readDescription:Function;
+
       public var onEscape:Function;
 
       private var plugins:Array = [];
@@ -88,6 +96,8 @@ package
       private var optionIndex:int = 0;
 
       private var optionScroll:int = 0;
+
+      private var visibleOptions:int = VISIBLE_OPTIONS;
 
       private var hasOptionFocus:Boolean = false;
 
@@ -104,6 +114,10 @@ package
       private var authorField:TextField;
 
       private var descriptionField:TextField;
+
+      private var optionDescriptionField:TextField;
+
+      private var optionDescriptionRule:Shape = new Shape();
 
       private var fileField:TextField;
 
@@ -160,6 +174,16 @@ package
          this.fileField.alpha = 0.7;
          this.descriptionField.multiline = true;
          this.descriptionField.wordWrap = true;
+         var descriptionY:Number = OPTIONS_Y + VISIBLE_OPTIONS_WITH_DESCRIPTIONS * MenuRow.HEIGHT;
+         this.optionDescriptionField = this.addTextField(descriptionY + 16,OPTIONS_Y + VISIBLE_OPTIONS * MenuRow.HEIGHT - descriptionY - 16);
+         this.optionDescriptionField.x = OPTIONS_X;
+         this.optionDescriptionField.width = OPTIONS_WIDTH;
+         this.optionDescriptionField.multiline = true;
+         this.optionDescriptionField.wordWrap = true;
+         this.optionDescriptionRule.graphics.lineStyle(2,TITLE_COLOR,0.8);
+         this.optionDescriptionRule.graphics.moveTo(OPTIONS_X,descriptionY + 10);
+         this.optionDescriptionRule.graphics.lineTo(OPTIONS_X + OPTIONS_WIDTH,descriptionY + 10);
+         this.addChild(this.optionDescriptionRule);
          this.pictureFrame.graphics.lineStyle(2,TITLE_COLOR,0.5);
          this.pictureFrame.graphics.beginFill(0x2B332E,1);
          this.pictureFrame.graphics.drawRect(0,0,PICTURE_WIDTH,PICTURE_HEIGHT);
@@ -521,9 +545,9 @@ package
          {
             this.optionScroll = top;
          }
-         else if(this.optionIndex >= this.optionScroll + VISIBLE_OPTIONS)
+         else if(this.optionIndex >= this.optionScroll + this.visibleOptions)
          {
-            this.optionScroll = this.optionIndex - VISIBLE_OPTIONS + 1;
+            this.optionScroll = this.optionIndex - this.visibleOptions + 1;
          }
       }
 
@@ -567,6 +591,7 @@ package
       {
          this.options = [];
          this.optionScroll = 0;
+         this.visibleOptions = VISIBLE_OPTIONS;
          if(this.plugins.length == 0)
          {
             this.optionIndex = 0;
@@ -596,6 +621,10 @@ package
             }
             previousGroup = group;
             this.options.push(option);
+            if(option.hasDescription === true)
+            {
+               this.visibleOptions = VISIBLE_OPTIONS_WITH_DESCRIPTIONS;
+            }
          }
          this.optionIndex = 0;
          if(this.options.length > 0 && !this.isSelectable(this.options[0]))
@@ -628,7 +657,7 @@ package
          for(i = 0; i < this.optionRows.length; i++)
          {
             var optionAt:int = this.optionScroll + i;
-            if(optionAt < this.options.length)
+            if(i < this.visibleOptions && optionAt < this.options.length)
             {
                this.showOption(this.optionRows[i],this.options[optionAt],this.hasOptionFocus && optionAt == this.optionIndex);
             }
@@ -638,6 +667,24 @@ package
             }
          }
          this.drawTitle();
+         this.drawOptionDescription();
+      }
+
+      private function drawOptionDescription() : void
+      {
+         this.optionDescriptionRule.visible = this.visibleOptions == VISIBLE_OPTIONS_WITH_DESCRIPTIONS;
+         var option:Object = this.hasOptionFocus ? this.options[this.optionIndex] : null;
+         var text:String = option != null && option.hasDescription === true ? this.readDescription(String(this.plugins[this.pluginIndex].id),String(option.id)) : "";
+         this.optionDescriptionField.visible = text != "";
+         if(text == "")
+         {
+            return;
+         }
+         this.setText(this.optionDescriptionField,text,18,TEXT_COLOR);
+         for(var size:int = 17; size >= 12 && this.optionDescriptionField.textHeight > this.optionDescriptionField.height - 4; size--)
+         {
+            this.setText(this.optionDescriptionField,text,size,TEXT_COLOR);
+         }
       }
 
       private function showOption(row:MenuRow, option:Object, highlighted:Boolean) : void

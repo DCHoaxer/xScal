@@ -1,9 +1,12 @@
 #pragma once
 
+#include "config/config.h"
+#include "modules/core/call_timing.hpp"
 #include "modules/core/memory_counters.hpp"
 
 #include <dxgiformat.h>
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,6 +34,7 @@ struct PanelNumbers final {
     double presentWaitMs{};
     // Negative when no GPU timestamp pair was resolved.
     double gpuSpanMs{-1.0};
+    double gpuPercent{-1.0};
     // Display refresh interval; 0 when unknown.
     double refreshMs{};
     // 0 to 100; negative when not measured yet.
@@ -49,12 +53,34 @@ struct PanelNumbers final {
     // A graphics provider plugin made the device, so frame generation may show
     // more frames than the game presents.
     bool fromGraphicsProvider{};
+    timing::Timings timings;
+};
+
+struct PanelAddRow final {
+    std::string name;
+    std::string source;
 };
 
 struct PanelPoint final {
     std::uint32_t x{};
     std::uint32_t y{};
 };
+
+// Top left corner of the overlay strip. away is the distance from the corner;
+// the strip stops at the opposite edge.
+[[nodiscard]] constexpr PanelPoint PlaceOverlay(PanelPoint screen, PanelPoint strip,
+    config::PerfPanelCorner corner, PanelPoint away) noexcept {
+    const auto place = [](std::uint32_t whole, std::uint32_t part, std::uint32_t distance, bool fromEnd) {
+        const std::uint32_t space = whole > part ? whole - part : 0;
+        const std::uint32_t moved = distance < space ? distance : space;
+        return fromEnd ? space - moved : moved;
+    };
+    return {
+        place(screen.x, strip.x, away.x,
+            corner == config::PerfPanelCorner::TopRight || corner == config::PerfPanelCorner::BottomRight),
+        place(screen.y, strip.y, away.y,
+            corner == config::PerfPanelCorner::BottomLeft || corner == config::PerfPanelCorner::BottomRight)};
+}
 
 // One module option, shown as a row in the frame section in inspect mode.
 struct PanelSetting final {
@@ -83,9 +109,46 @@ enum class PanelPage {
     Plugins,
     HudMods,
     Ba2Mods,
+    Hotkeys,
 };
 
-inline constexpr std::size_t kPanelPageCount = 4;
+inline constexpr std::size_t kPanelPageCount = 5;
+
+// in quarters of a key
+struct PanelKeyCap final {
+    std::string label;
+    std::uint8_t key{};
+    std::uint8_t x{};
+    std::uint8_t y{};
+    std::uint8_t width{};
+    std::uint8_t height{};
+};
+
+struct PanelHotkey final {
+    std::size_t user{};
+    std::string action;
+    std::string keys;
+    std::uint8_t key{};
+    bool conflict{};
+    bool described{true};
+    std::string owner;
+    std::uint8_t modKey{};
+    std::string modKeyName;
+};
+
+struct PanelKeyUser final {
+    std::string name;
+    std::string keyNames;
+    std::size_t otherKeys{};
+    bool detected{};
+    bool conflict{};
+};
+
+struct PanelHotkeys final {
+    std::vector<PanelKeyCap> caps;
+    std::vector<PanelHotkey> hotkeys;
+    std::vector<PanelKeyUser> users;
+};
 
 // A part of the painted bitmap, in bitmap pixels.
 struct PanelRect final {
@@ -129,10 +192,17 @@ public:
     // failed draws the line in the error colour.
     void SetBa2Mods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept;
 
-    // The text typed into the add row of the open page (ADD ARCHIVE on BA2 Mods, ADD MOD on HUD
-    // Mods), with the caret, or nullopt when nothing is being typed. The row comes after the
-    // list and is selected as row mods.size().
-    void SetListInput(std::optional<std::string> text) noexcept;
+    void SetAddRows(std::optional<std::vector<PanelAddRow>> rows) noexcept;
+
+    void SetHotkeys(PanelHotkeys hotkeys) noexcept;
+
+    void SetHoveredKey(std::optional<std::size_t> cap) noexcept;
+
+    [[nodiscard]] std::optional<std::size_t> KeyNear(PanelPoint point) const noexcept;
+
+    void SetPickedHotkey(std::optional<std::size_t> hotkey, bool waitsForKey) noexcept;
+
+    void SetHotkeyStatus(std::string status) noexcept;
 
     // The row of the Plugins, HUD Mods or BA2 Mods page drawn marked, or nullopt for none.
     void SetSelectedPlugin(std::optional<std::size_t> index) noexcept;
@@ -143,6 +213,8 @@ public:
     // The next Paint draws only the one-line overlay strip: FPS, frame time,
     // CPU, GPU, VRAM and RAM.
     void SetCompact(bool compact) noexcept;
+
+    void SetStripTimings(bool shown) noexcept;
 
     // Adds one sample to the graph history and keeps it for the next Paint.
     void AddSample(const PanelNumbers& numbers) noexcept;
@@ -163,6 +235,8 @@ public:
 
     // The part of the bitmap the last Paint used.
     [[nodiscard]] PanelRect Box() const noexcept;
+    [[nodiscard]] PanelRect SideBox() const noexcept;
+    [[nodiscard]] PanelRect ListBox() const noexcept;
 
     // Converts the last painted bitmap to format (the back buffer's format)
     // into out, rows pitch bytes apart. Returns false for formats it cannot
@@ -170,7 +244,6 @@ public:
     [[nodiscard]] bool Pack(
         DXGI_FORMAT format, std::span<std::uint8_t> out, std::size_t pitch) const noexcept;
 
-    // Upper left corner of the panel on an output of the given size.
     [[nodiscard]] PanelPoint Place(
         std::uint32_t outputWidth, std::uint32_t outputHeight, bool right) const noexcept;
 

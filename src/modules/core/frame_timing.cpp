@@ -2,12 +2,16 @@
 
 #include "config/config.h"
 #include "hook/vtable_hook.hpp"
+#include "modules/console/console.hpp"
+#include "modules/core/gpu_load.hpp"
 #include "modules/core/memory_counters.hpp"
+#include "modules/core/call_timing.hpp"
 #include "modules/core/perf_panel.hpp"
 #if XSCAL_DEV_BUILD
 #include "modules/core/dev_watermark.hpp"
 #endif
 #include "platform/diagnostics.hpp"
+#include "plugins/plugin_local.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -156,6 +160,21 @@ void AdvanceGpuQueries() noexcept {
     next.open = true;
 }
 
+// Closes the open pair and drops results that were not read, so the next opening of the panel doesn't
+// show old ones.
+void StopGpuQueries() noexcept {
+    GpuFrameQueries& current = gpuFrames[gpuFrameIndex];
+    if (!current.open) {
+        return;
+    }
+    context->End(current.end);
+    context->End(current.disjoint);
+    current.open = false;
+    for (GpuFrameQueries& frame : gpuFrames) {
+        frame.issued = false;
+    }
+}
+
 void RecordFrame(LARGE_INTEGER before, LARGE_INTEGER after) noexcept {
     if (lastPresentReturn.QuadPart != 0) {
         const FrameSample sample{
@@ -179,14 +198,23 @@ void RecordFrame(LARGE_INTEGER before, LARGE_INTEGER after) noexcept {
         (flags & DXGI_PRESENT_TEST) != 0) {
         return false;
     }
+    timing::EndFrame();
+    plugins::local::OnPresent();
     // The panel is copied before the GPU query ends, so its copy counts in
     // this frame's GPU span.
+    console::Draw(self);
     DrawPerfPanel(self, trackedDevice, context);
 #if XSCAL_DEV_BUILD
     DrawDevWatermark(self);
 #endif
+    // if (gpuQueriesReady) {
+    //     AdvanceGpuQueries();
+    // }
     if (gpuQueriesReady) {
-        AdvanceGpuQueries();
+        if (IsPerfPanelDrawn())
+            AdvanceGpuQueries();
+        else
+            StopGpuQueries();
     }
     if (framesUntilBackBufferRead == 0) {
         ReadBackBufferBytes(self);
@@ -275,6 +303,7 @@ void AttachVideoMemoryAdapter(ID3D11Device* device) noexcept {
         return;
     }
     SetVideoMemoryAdapter(adapter3);
+    StartGpuLoadReads(adapter3);
     adapter3->Release();
 }
 
@@ -324,7 +353,7 @@ void AttachPerfCounters(
     (void)settings;
     if (swapChain == nullptr || device == nullptr || attached.exchange(true)) {
 #else
-    if (!settings.enabled || swapChain == nullptr || device == nullptr ||
+    if ((!settings.enabled && !console::IsEnabled()) || swapChain == nullptr || device == nullptr ||
         attached.exchange(true)) {
 #endif
         return;
@@ -351,7 +380,7 @@ void AttachPerfCounters(
         DiagnosticLog("xScal perf panel: GPU timestamp queries unavailable");
     }
 
-    if (settings.vramByKind) {
+    if (settings.enabled && settings.vramByKind) {
         InstallResourceCounters(device);
     }
 
@@ -360,6 +389,7 @@ void AttachPerfCounters(
     swapChain->AddRef();
     trackedSwapChain = swapChain;
     auto** vtable = *reinterpret_cast<void***>(swapChain);
+    plugins::local::OnSwapChain(swapChain);
     const VtableHookStatus presentStatus = HookSlot(
         presentHook, vtable, kPresentSlot,
         reinterpret_cast<void*>(&PresentHook), originalPresent);
@@ -379,10 +409,6 @@ void AttachPerfCounters(
                 "xScal perf panel: Present1 hook %s", VtableHookStatusName(present1Status));
         swapChain1->Release();
     }
-}
-
-bool PerfCountersAttached() noexcept {
-    return attached.load(std::memory_order_relaxed);
 }
 
 bool PerfCountersFromGraphicsProvider() noexcept {

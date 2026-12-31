@@ -8,18 +8,21 @@ namespace sf {
 struct MovieRootContext;
 struct ScaleformValue;
 
-// Game.* calls Game.GetAS3Object accepts. Each has one cached object per movie.
-inline constexpr std::size_t kGameObjectSlotCount = 8;
+// Calls Game.GetAS3Object and callAsObject return objects for. Each has one cached object per movie.
+inline constexpr std::size_t kGameObjectSlotCount = 30;
 
-// Writes an owned reference to the ActionScript object built from json into
-// out, created in context's movie. slot is the Game.* call json came from.
-// When the movie's object for slot was built from the same json, out
-// references that object and json is not parsed. Returns false when json is
-// not a JSON object or the object cannot be created. Callers must treat the
-// object as read-only, because later calls can return it again.
+// Builds json's object in context's movie, or hands out the last one of slot when
+// nothing changed. The caller owns the reference in out.
+// Look, don't touch: later calls return the same object.
 [[nodiscard]] bool ReadGameObject(
     const MovieRootContext& context,
     std::size_t slot,
+    std::string_view json,
+    ScaleformValue& out) noexcept;
+
+// Writes a new ActionScript object built from json into out. The caller releases it.
+[[nodiscard]] bool BuildGameObject(
+    const MovieRootContext& context,
     std::string_view json,
     ScaleformValue& out) noexcept;
 

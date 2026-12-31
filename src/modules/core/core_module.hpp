@@ -18,7 +18,8 @@ private:
         const MovieRootContext& context) noexcept;
 
     std::uint8_t versionTextAttempts_{};
-    bool versionTextAdded_{};
+    // Set once the text was added, or the movie turned out to be another menu.
+    bool versionTextDone_{};
 };
 
 }  // namespace modules

@@ -84,6 +84,9 @@ struct Status final {
     // "Always" messages for builds the status does not list, most specific
     // first.
     std::vector<std::string> alwaysMessageIds;
+    // xScal version on the Nexus page, from "latestXScal".
+    bool hasLatestXScal{};
+    format::XScalVersion latestXScal{};
 };
 
 struct DeveloperRevocation final {
@@ -177,6 +180,9 @@ enum class PartCheck {
 [[nodiscard]] const DatabaseEntry* FindDatabaseFor(
     const Build& build,
     format::XScalVersion running) noexcept;
+// True once for each xScal version newer than running: it remembers the version
+// in a file before it returns true.
+[[nodiscard]] bool ClaimXScalOffer(format::XScalVersion latest, format::XScalVersion running) noexcept;
 [[nodiscard]] const Message* FindMessage(
     const std::vector<Message>& messages,
     std::string_view id) noexcept;

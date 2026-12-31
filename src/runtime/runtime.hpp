@@ -3,7 +3,6 @@
 #include "address/address_library.hpp"
 #include "api/file_command_service.hpp"
 #include "api/scaleform_callbacks.hpp"
-#include "chat/chat_session.hpp"
 #include "config/target_profile.hpp"
 #include "datamanager/pip_boy_providers.hpp"
 #include "datamanager/pip_boy_stats_effects_provider.hpp"
@@ -46,6 +45,7 @@ struct RuntimeProcessPlatform final {
     ReadExecutableIdentityFn readExecutableIdentity{};
     decltype(&::GetSystemTimeAsFileTime) getSystemTimeAsFileTime{};
     RunInBackgroundFn runInBackground{};
+    bool (*openInBrowser)(const wchar_t* url) noexcept {};
 };
 [[nodiscard]] RuntimeProcessPlatform SystemRuntimeProcessPlatform() noexcept;
 
@@ -65,7 +65,6 @@ private:
     std::mutex lifecycleMutex_;
     bool initialized_{};
     FileCommandService fileCommandService_;
-    chat::ChatSession chatSession_;
     InputState inputState_;
     datamanager::PipBoyStatsEffectsProvider statsEffectsProvider_;
     datamanager::PlayerMapPositionProvider playerMapPositionProvider_;

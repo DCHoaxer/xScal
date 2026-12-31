@@ -365,8 +365,9 @@ std::uint32_t __fastcall locationOpen(
     return kNone;
 }
 
+// kNone would end the game's file listing here, before the Data folder's loose files.
 std::uint32_t __fastcall locationTraversePrefix(MusicLocation*, const char*, void*) {
-    return kNone;
+    return kNotExist;
 }
 
 std::uint32_t __fastcall locationGetInfo(

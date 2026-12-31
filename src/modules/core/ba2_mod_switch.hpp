@@ -24,6 +24,10 @@ struct Ba2ModRow final {
 // in Data that no INI lists.
 [[nodiscard]] std::vector<Ba2ModRow> ListBa2Mods();
 
+[[nodiscard]] std::vector<std::string> ListUnlistedArchives();
+
+[[nodiscard]] std::vector<std::wstring> ListLoadedModArchives();
+
 // Empty, or what the last change is doing or why it failed, for the panel. failed is set when
 // the text is an error.
 [[nodiscard]] std::string Ba2ModStatus(bool& failed);

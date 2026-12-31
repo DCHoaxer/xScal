@@ -65,6 +65,9 @@ using ReadAt = std::function<bool(std::uint64_t offset, void* buffer, std::size_
 [[nodiscard]] bool ReadArchiveFileNames(const std::wstring& path, std::uint64_t nameTableOffset,
     const std::vector<std::uint32_t>& indices, std::vector<std::string>& names) noexcept;
 
+[[nodiscard]] bool ReadArchiveFile(const std::wstring& path, const ArchiveTable& table, std::size_t index,
+    std::size_t maximumSize, std::string& contents) noexcept;
+
 // The key the game gives a path (RE/ba2_runtime_archives.md): bytes are mapped A-Z to a-z and
 // '/' to '\'; the directory (before the last separator), the name (up to the last '.') and the
 // first four bytes of the extension are hashed separately. The archive slots of both indexes are

@@ -6,6 +6,7 @@
 #include <Windows.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <initializer_list>
@@ -83,6 +84,7 @@ const volatile std::uint8_t* loadActive{};
 std::array<FadeSetting, 2> fades{};
 LoaderWait loaderWait{};
 bool loadRunning{};
+std::atomic<std::uint32_t> finishedLoads{};
 
 [[nodiscard]] bool readDisplacement(
     std::uintptr_t address, const Instruction& instruction, std::int32_t& displacement) noexcept
@@ -271,6 +273,8 @@ void poll() noexcept
     if (active == loadRunning)
         return;
     loadRunning = active;
+    if (!active)
+        finishedLoads.fetch_add(1, std::memory_order_relaxed);
     for (const FadeSetting& fade : fades) {
         if (fade.value == nullptr || fade.gameSeconds <= kLoadFadeSeconds)
             continue;
@@ -332,6 +336,11 @@ void StartLoadingScreenChanges(
     } catch (...) {
         DiagnosticLog("xScal LoadingScreen: the thread could not be started; loading screens are unchanged");
     }
+}
+
+std::uint32_t FinishedLoadCount() noexcept
+{
+    return finishedLoads.load(std::memory_order_relaxed);
 }
 
 bool CheckLoadingScreenForTest(
