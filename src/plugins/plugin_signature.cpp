@@ -129,6 +129,7 @@ struct SignedContent final {
         result.check = SignatureCheck::MalformedSignature;
         return result;
     }
+    result.file = file;
     result.developerId = certificate.developerId;
     std::memcpy(result.idPrefix, certificate.idPrefix, sizeof(result.idPrefix));
 

@@ -98,6 +98,12 @@ struct PipBoyStatus final {
     const ResolvedPipBoyStatusRuntime& runtime,
     PipBoyStatus& status) noexcept;
 
+// A number for the values that change quickly: health, AP, rads, hunger, thirst, limbs
+// and the Pip-Boy light.
+[[nodiscard]] bool ReadPipBoyStatusKey(
+    const ResolvedPipBoyStatusRuntime& runtime,
+    std::uint64_t& key) noexcept;
+
 // weaponDamage holds the equipped weapons' damage rows; null writes
 // "weaponDamage":null.
 [[nodiscard]] bool BuildPipBoyStatusJson(

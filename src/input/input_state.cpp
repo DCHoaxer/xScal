@@ -2,6 +2,7 @@
 
 #include "input/hid_gamepad.hpp"
 #include "input/xinput_hook.hpp"
+#include "platform/diagnostics.hpp"
 #include "platform/mutex_lock.hpp"
 
 #include <Windows.h>
@@ -9,6 +10,7 @@
 #include <Xinput.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <new>
 
@@ -208,19 +210,6 @@ thread_local ForegroundPoll lastForegroundPoll{};
         : nullptr;
 }
 
-[[nodiscard]] bool IsKeyboardRawInput(std::intptr_t lParam) noexcept {
-    RAWINPUTHEADER header{};
-    UINT size = sizeof(header);
-    return lParam != 0 &&
-        ::GetRawInputData(
-            reinterpret_cast<HRAWINPUT>(lParam),
-            RID_HEADER,
-            &header,
-            &size,
-            sizeof(header)) == sizeof(header) &&
-        header.dwType == RIM_TYPEKEYBOARD;
-}
-
 [[nodiscard]] constexpr bool IsHighSurrogate(wchar_t value) noexcept {
     return value >= 0xD800 && value <= 0xDBFF;
 }
@@ -400,6 +389,10 @@ void InputState::ClearKeys() noexcept {
 }
 
 bool InputState::IsKeyPressed(std::uint8_t key) noexcept {
+    return IsKeyPressed(key, key);
+}
+
+bool InputState::IsKeyPressed(std::uint8_t key, std::uint8_t userKey) noexcept {
     {
         platform::MutexLock lock{mutex_};
         if (!registeredKeys_.test(key)) {
@@ -408,7 +401,44 @@ bool InputState::IsKeyPressed(std::uint8_t key) noexcept {
     }
 
     return foregroundProcessQuery_ != nullptr && keyStateQuery_ != nullptr &&
-        foregroundProcessQuery_() && keyStateQuery_(key);
+        foregroundProcessQuery_() && keyStateQuery_(userKey);
+}
+
+std::bitset<256> InputState::HeldKeys() const noexcept {
+    std::bitset<256> held;
+    if (foregroundProcessQuery_ == nullptr || keyStateQuery_ == nullptr || !foregroundProcessQuery_())
+        return held;
+    for (std::size_t key = 1; key < held.size() - 1; ++key)
+        held[key] = keyStateQuery_(static_cast<std::uint8_t>(key));
+    return held;
+}
+
+std::bitset<256> InputState::HeldKeys(const std::bitset<256>& keys) const noexcept {
+    std::bitset<256> held;
+    if (keys.none() || keyStateQuery_ == nullptr || !IsGameInForeground())
+        return held;
+    for (std::size_t key = 1; key < held.size(); ++key)
+        held[key] = keys[key] && keyStateQuery_(static_cast<std::uint8_t>(key));
+    return held;
+}
+
+bool InputState::IsGameInForeground() const noexcept {
+    return foregroundProcessQuery_ != nullptr && foregroundProcessQuery_();
+}
+
+std::uint32_t InputState::PressedKeyBits(
+    std::span<const std::uint8_t> keys) const noexcept {
+    if (keys.size() > 32 || foregroundProcessQuery_ == nullptr ||
+        keyStateQuery_ == nullptr || !foregroundProcessQuery_()) {
+        return 0;
+    }
+    std::uint32_t bits{};
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        if (keyStateQuery_(keys[index])) {
+            bits |= 1U << index;
+        }
+    }
+    return bits;
 }
 
 bool InputState::RegisterGamepadButtons(
@@ -528,6 +558,24 @@ bool InputState::InstallSubclassIfMissing() noexcept {
     return window != nullptr && StartSubclassInstall(window);
 }
 
+bool InputState::HideInputFromGame(bool hidden) noexcept {
+    platform::MutexLock lock{mutex_};
+    if (hidden && !inputHidden_.load(std::memory_order_relaxed))
+        NoteKeysHeldInGame();
+    inputHidden_.store(hidden, std::memory_order_relaxed);
+    return !hidden || InstallSubclassIfMissing();
+}
+
+// raw input isn't read while nothing is suppressed, so pick up keys the game already saw go down
+void InputState::NoteKeysHeldInGame() noexcept {
+    if (keyStateQuery_ == nullptr)
+        return;
+    for (std::size_t key = 1; key < 0xFF; ++key) {
+        if (!consumedRawDownKeys_.test(key) && keyStateQuery_(static_cast<std::uint8_t>(key)))
+            gameRawDownKeys_.set(key);
+    }
+}
+
 bool InputState::BeginMouseCapture() noexcept {
     platform::MutexLock lock{mutex_};
     // Like SuppressKey, the capture stays set when the install fails, and the
@@ -561,6 +609,11 @@ bool InputState::EndMouseCapture() noexcept {
     mouseCapturing_ = false;
     mouse_ = {};
     return true;
+}
+
+bool InputState::IsKeySuppressed(std::uint8_t key) noexcept {
+    platform::MutexLock lock{mutex_};
+    return suppressedKeys_.test(key);
 }
 
 bool InputState::UnsuppressKey(std::uint8_t key) noexcept {
@@ -642,30 +695,55 @@ void InputState::TakeSubclassInstallResult(bool abandon) noexcept {
     pendingSubclassWindow_ = nullptr;
 }
 
-std::uint32_t InputState::BeginTextInput() noexcept {
+// mods call BeginInput on every key press, so log each reason once
+void InputState::LogTextInputRefusal(const char* reason) noexcept {
+    if (loggedTextInputRefusal_ == reason) {
+        return;
+    }
+    loggedTextInputRefusal_ = reason;
+    DiagnosticLogFormat("xScal text input: not opened, %s", reason);
+}
+
+std::uint32_t InputState::BeginTextInput(void* movieRoot, std::string_view mod) noexcept {
+    static constexpr char kSessionOpen[] = "another session is open";
+    static constexpr char kNoWindow[] = "the game window is not in the foreground";
+    static constexpr char kNoSubclass[] = "the game window can't be subclassed";
+    static constexpr char kOtherWindow[] = "the foreground window is not the subclassed one";
+
     platform::MutexLock lock{mutex_};
-    if (textInputSession_ != 0 || textInputWindowQuery_ == nullptr) {
+    if (textInputSession_ != 0) {
+        LogTextInputRefusal(kSessionOpen);
+        return 0;
+    }
+    if (textInputWindowQuery_ == nullptr) {
         return 0;
     }
 
     const auto window = static_cast<HWND>(textInputWindowQuery_());
     if (window == nullptr) {
+        LogTextInputRefusal(kNoWindow);
         return 0;
     }
     try {
         textInputText_.reserve(512);
+        textInputMod_.assign(mod);
     } catch (...) {
         return 0;
     }
     TakeSubclassInstallResult(false);
     if (subclassWindow_ == nullptr) {
         if (!StartSubclassInstall(window)) {
+            LogTextInputRefusal(kNoSubclass);
             return 0;
         }
     } else if (subclassWindow_ != window) {
+        LogTextInputRefusal(kOtherWindow);
         return 0;
     }
 
+    loggedTextInputRefusal_ = nullptr;
+    NoteKeysHeldInGame();
+    textInputMovieRoot_ = movieRoot;
     textInputSession_ = nextTextInputSession_++;
     if (textInputSession_ == 0) {
         textInputSession_ = nextTextInputSession_++;
@@ -683,9 +761,25 @@ bool InputState::PollTextInput(
     std::uint32_t sessionId, TextInputSnapshot& snapshot) noexcept {
     platform::MutexLock lock{mutex_};
     TakeSubclassInstallResult(false);
-    if (sessionId == 0 || sessionId != textInputSession_) {
-        return false;
-    }
+    return sessionId != 0 && sessionId == textInputSession_ && CopyTextInput(snapshot);
+}
+
+bool InputState::ReadTextInputChange(
+    const void* movieRoot, std::string_view mod, TextInputSnapshot& snapshot) noexcept {
+    platform::MutexLock lock{mutex_};
+    TakeSubclassInstallResult(false);
+    return textInputSession_ != 0 && textInputMovieRoot_ == movieRoot && textInputMod_ == mod &&
+        textInputRevision_ != 0 &&
+        (snapshot.sessionId != textInputSession_ || snapshot.revision != textInputRevision_) &&
+        CopyTextInput(snapshot);
+}
+
+bool InputState::IsOtherModTyping(std::string_view mod) noexcept {
+    platform::MutexLock lock{mutex_};
+    return textInputSession_ != 0 && textInputMod_ != mod;
+}
+
+bool InputState::CopyTextInput(TextInputSnapshot& snapshot) const noexcept {
     const int size = WideCharToMultiByte(
         CP_UTF8,
         WC_ERR_INVALID_CHARS,
@@ -714,7 +808,7 @@ bool InputState::PollTextInput(
             nullptr,
             nullptr);
     }
-    snapshot.sessionId = sessionId;
+    snapshot.sessionId = textInputSession_;
     snapshot.revision = textInputRevision_;
     snapshot.caretIndex = static_cast<std::uint32_t>(textInputCursor_);
     snapshot.status = textInputStatus_;
@@ -727,13 +821,48 @@ bool InputState::EndTextInput(std::uint32_t sessionId) noexcept {
     if (sessionId == 0 || sessionId != textInputSession_) {
         return false;
     }
+    CloseTextInput();
+    return true;
+}
+
+bool InputState::SetTextInput(std::uint32_t sessionId, std::string_view text) noexcept {
+    std::array<wchar_t, 512> wide{};
+    const int length = text.empty() ? 0 : MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), wide.data(), static_cast<int>(wide.size()));
+    if (length == 0 && !text.empty()) {
+        return false;
+    }
+    platform::MutexLock lock{mutex_};
+    if (sessionId == 0 || sessionId != textInputSession_ || textInputStatus_ != TextInputStatus::Active) {
+        return false;
+    }
+    textInputText_.assign(wide.data(), static_cast<std::size_t>(length));
+    textInputCursor_ = textInputText_.size();
+    pendingHighSurrogate_ = 0;
+    ++textInputRevision_;
+    return true;
+}
+
+void InputState::EndMovieTextInput(void* movieRoot) noexcept {
+    platform::MutexLock lock{mutex_};
+    if (movieRoot == nullptr || textInputSession_ == 0 ||
+        textInputMovieRoot_ != movieRoot) {
+        return;
+    }
+    DiagnosticLogFormat(
+        "xScal text input: closed session %u, its movie was destroyed",
+        textInputSession_);
+    CloseTextInput();
+}
+
+void InputState::CloseTextInput() noexcept {
     textInputReleaseKeys_ |= textInputKeysDown_;
     textInputKeysDown_.reset();
     textInputSession_ = 0;
+    textInputMovieRoot_ = nullptr;
     textInputText_.clear();
     textInputCursor_ = 0;
     pendingHighSurrogate_ = 0;
-    return true;
 }
 
 bool InputState::FilterKeyboardMessage(
@@ -757,6 +886,18 @@ bool InputState::FilterKeyboardMessage(
         case WM_ACTIVATEAPP:
         case WM_NCDESTROY:
             break;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONDBLCLK:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONDBLCLK:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+            return inputHidden_.load(std::memory_order_relaxed);
         default:
             return false;
     }
@@ -771,6 +912,7 @@ bool InputState::FilterKeyboardMessage(
         textInputReleaseKeys_.reset();
         consumedDownKeys_.reset();
         consumedRawDownKeys_.reset();
+        gameRawDownKeys_.reset();
         swallowNextChar_ = false;
     }
     if (message == WM_NCDESTROY) {
@@ -797,18 +939,15 @@ bool InputState::FilterKeyboardMessage(
         consumedDownKeys_.reset(key);
         return consumed;
     }
-    if (message == WM_INPUT && mouseCapturing_ && FilterMouseRawInput(lParam)) {
+    const bool hidden = inputHidden_.load(std::memory_order_relaxed);
+    if (message == WM_INPUT && (mouseCapturing_ || hidden) && FilterMouseRawInput(lParam)) {
         return true;
     }
     if (textInputSession_ == 0) {
         return FilterSuppressedKey(message, wParam, lParam);
     }
     if (message == WM_INPUT) {
-        // A suppressed key released during the session still has to clear its
-        // consumedRawDownKeys_ bit; left set, the bit would consume the key's
-        // next make code after it is unsuppressed.
-        const bool consumed = FilterSuppressedRawInput(lParam);
-        return consumed || IsKeyboardRawInput(lParam);
+        return FilterSuppressedRawInput(lParam);
     }
     if (message == WM_DEADCHAR || message == WM_SYSDEADCHAR) {
         // The dead key's key-down was consumed above, so the game does not
@@ -928,9 +1067,17 @@ bool InputState::FilterSuppressedKey(
         // consumed even if the key was unsuppressed while it was held.
         const bool isRepeat =
             ((static_cast<std::uintptr_t>(lParam) >> 30) & 1U) != 0;
+        const bool hidden = inputHidden_.load(std::memory_order_relaxed) &&
+            !(message == WM_SYSKEYDOWN && key == VK_F4);
         if (!suppressedKeys_.test(key) &&
             !(isRepeat && consumedDownKeys_.test(key))) {
-            return false;
+            if (!hidden)
+                return false;
+            if (isRepeat) {
+                // The game saw this key go down, so it gets the key-up.
+                swallowNextChar_ = true;
+                return true;
+            }
         }
         consumedDownKeys_.set(key);
         swallowNextChar_ = true;
@@ -951,10 +1098,11 @@ bool InputState::FilterSuppressedKey(
     return false;
 }
 
-// Called with mutex_ held. Reads the record only while a key is suppressed or
+// Called with mutex_ held. Reads the record only while keys are hidden from the game or
 // a consumed make code is waiting for its break code.
 bool InputState::FilterSuppressedRawInput(std::intptr_t lParam) noexcept {
-    if (lParam == 0 || (suppressedKeys_.none() && consumedRawDownKeys_.none())) {
+    if (lParam == 0 || (!inputHidden_.load(std::memory_order_relaxed) && textInputSession_ == 0 &&
+            suppressedKeys_.none() && consumedRawDownKeys_.none())) {
         return false;
     }
     RAWINPUT record{};
@@ -968,29 +1116,38 @@ bool InputState::FilterSuppressedRawInput(std::intptr_t lParam) noexcept {
         record.header.dwType != RIM_TYPEKEYBOARD) {
         return false;
     }
+    return FilterRawKey(record.data.keyboard.VKey, (record.data.keyboard.Flags & RI_KEY_BREAK) != 0);
+}
+
+bool InputState::FilterRawKey(std::uint16_t virtualKey, bool isReleased) noexcept {
     // VKey 0xFF marks fake keys such as the shift that Windows inserts around
     // some numpad keys, and VKey 0 carries no key.
-    const USHORT virtualKey = record.data.keyboard.VKey;
     if (virtualKey == 0 || virtualKey >= 0xFF) {
-        return false;
+        return textInputSession_ != 0;
     }
+    const bool hidden = inputHidden_.load(std::memory_order_relaxed) || textInputSession_ != 0;
     const auto key = static_cast<std::uint8_t>(virtualKey);
-    if ((record.data.keyboard.Flags & RI_KEY_BREAK) != 0) {
+    if (isReleased) {
         const bool consumed = consumedRawDownKeys_.test(key);
         consumedRawDownKeys_.reset(key);
+        gameRawDownKeys_.reset(key);
         return consumed;
     }
     if (!suppressedKeys_.test(key) && !consumedRawDownKeys_.test(key)) {
-        return false;
+        if (!hidden) {
+            gameRawDownKeys_.set(key);
+            return false;
+        }
+        // a repeat, the release still goes to the game
+        if (gameRawDownKeys_.test(key))
+            return true;
     }
     consumedRawDownKeys_.set(key);
     return true;
 }
 
-// Called with mutex_ held while the mouse is captured. Mouse records are
-// added to the totals only while Fallout's process has the foreground; in the
-// background they reach the game's window procedure unchanged so alt-tab
-// behaves normally.
+// Called with mutex_ held while the mouse is captured or hidden.
+// In the background the records go through untouched, alt-tab has suffered enough.
 bool InputState::FilterMouseRawInput(std::intptr_t lParam) noexcept {
     if (lParam == 0) {
         return false;
@@ -1035,7 +1192,13 @@ bool InputState::FilterMouseRawInput(std::intptr_t lParam) noexcept {
     if ((buttons & RI_MOUSE_WHEEL) != 0) {
         mouse_.wheel += static_cast<SHORT>(raw.usButtonData);
     }
-    return true;
+    if (mouseCapturing_) {
+        return true;
+    }
+    // the game may have seen the button go down before
+    constexpr USHORT kReleases = RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
+        RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+    return (buttons & kReleases) == 0;
 }
 
 }

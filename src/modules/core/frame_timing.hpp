@@ -45,7 +45,6 @@ void AttachPerfCounters(
     ID3D11DeviceContext* immediateContext,
     bool fromGraphicsProvider) noexcept;
 
-[[nodiscard]] bool PerfCountersAttached() noexcept;
 [[nodiscard]] bool PerfCountersFromGraphicsProvider() noexcept;
 
 // Copies the frames presented since the previous call into out, newest last,

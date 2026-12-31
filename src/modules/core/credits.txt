@@ -15,6 +15,7 @@ GAMEPASS SUPPORT
 Kvetchus
 
 SPECIAL THANKS
+LoafingPanda
 FiatPax
 Felix Quinlan
 Iga Chmiel (Missti97)
@@ -29,6 +30,7 @@ Neanka, Valdacil, Old Nick, ParasiteX and sekoms for DEF_UI - icon resources
 Varga
 
 YOU'RE SPECIAL
+MrDrue
 Biff
 FrankyOrson
 gg2ga

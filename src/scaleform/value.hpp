@@ -87,12 +87,38 @@ using ScaleformInvokeRoutine = bool(__fastcall*)(
     std::uint64_t argumentCount,
     bool isDisplayObject);
 
+// Gets the members of an object. The game calls it through this vtable order.
+class ScaleformMemberVisitor {
+public:
+    virtual ~ScaleformMemberVisitor() = default;
+    // False leaves out the public members the class of the object declares.
+    virtual bool IncludesClassMembers() const noexcept = 0;
+    // value has layout::kValueArrayStride bytes and belongs to the game.
+    virtual void Visit(const char* name, const std::byte* value) noexcept = 0;
+};
+using ScaleformVisitMembersRoutine = void(__fastcall*)(
+    void* objectInterface,
+    void* data,
+    ScaleformMemberVisitor* visitor);
+
+// False when the value is not a Boolean.
+[[nodiscard]] bool TryDecodeScaleformValueBoolean(
+    const ScaleformValue& value,
+    bool& result) noexcept;
+
+// False when the value is not a finite number. A Boolean becomes 0 or 1.
+[[nodiscard]] bool TryDecodeScaleformValueNumber(
+    const ScaleformValue& value,
+    double& result) noexcept;
+
 struct ResolvedScaleformApi final {
     ScaleformGetMemberRoutine getMember{};
     ScaleformSetMemberRoutine setMember{};
     ScaleformReleaseValueRoutine releaseValue{};
     // Null when the target profile has no invoke offset.
     ScaleformInvokeRoutine invoke{};
+    // Null when the target profile has no offset for it.
+    ScaleformVisitMembersRoutine visitMembers{};
 };
 
 // Most arguments one Invoke call can pass.
@@ -144,11 +170,6 @@ struct MovieRootContext final {
     const MovieRootContext& context,
     const char* path,
     bool& result) noexcept;
-
-[[nodiscard]] bool GetScaleformNumber(
-    const MovieRootContext& context,
-    const char* path,
-    double& result) noexcept;
 
 [[nodiscard]] bool GetScaleformString(
     const MovieRootContext& context,

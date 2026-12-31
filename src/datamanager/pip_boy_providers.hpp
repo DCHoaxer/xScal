@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config/target_profile.hpp"
+#include "datamanager/change_counter.hpp"
 #include "datamanager/json_result_cache.hpp"
 #include "datamanager/pip_boy_collections_snapshot.hpp"
 #include "datamanager/pip_boy_inventory_provider.hpp"
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <utility>
 
 namespace sf::datamanager {
 
@@ -26,7 +28,8 @@ public:
     [[nodiscard]] bool IsActive() const noexcept;
 
     [[nodiscard]] GameProviderRequestStatus Request(
-        std::string& json) noexcept;
+        std::string& json,
+        bool needsFresh = false) noexcept;
 
 protected:
     explicit PipBoySliceProviderBase(
@@ -87,6 +90,20 @@ public:
         return true;
     }
 
+    [[nodiscard]] typename Slice::Runtime GetRuntime() const noexcept {
+        const std::shared_lock lock{lifecycleMutex_};
+        return runtime_;
+    }
+
+    // Goes up when what Slice::ReadKey looks at changes. 0 when it can't be read.
+    [[nodiscard]] std::uint32_t FindChangeNumber() noexcept
+        requires requires(std::uint64_t& key) { Slice::ReadKey(std::declval<const typename Slice::Runtime&>(), key); }
+    {
+        const std::shared_lock lock{lifecycleMutex_};
+        std::uint64_t key{};
+        return installed_ && Slice::ReadKey(runtime_, key) ? changes_.Update(key) : 0;
+    }
+
 private:
     [[nodiscard]] bool BuildJson(std::string& json) noexcept override {
         return Slice::Build(runtime_, json);
@@ -94,6 +111,7 @@ private:
 
     platform::VirtualQueryFn virtualQuery_{};
     typename Slice::Runtime runtime_{};
+    ChangeCounter changes_;
 };
 
 struct PipBoySpecialSlice final {
@@ -211,6 +229,12 @@ struct PipBoyStatusSlice final {
         ResolvedPipBoyInventoryRuntime inventory;
         bool inventoryResolved;
     };
+
+    [[nodiscard]] static bool ReadKey(
+        const Runtime& runtime,
+        std::uint64_t& key) noexcept {
+        return ReadPipBoyStatusKey(runtime.status, key);
+    }
 
     [[nodiscard]] static bool Resolve(
         platform::VirtualQueryFn virtualQuery,

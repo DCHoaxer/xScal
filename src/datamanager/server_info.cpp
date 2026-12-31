@@ -1,10 +1,12 @@
 #include "datamanager/server_info.hpp"
 
 #include "common/json.hpp"
+#include "sync/joined_server.hpp"
 #include "sync/world_players.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <vector>
 
 namespace sf::datamanager {
@@ -21,10 +23,36 @@ bool g_hasAddresses{};
 
 constexpr std::size_t kMaximumJsonBytes = 64 * 1024;
 
+// GlobalFunc.as WORLD_TYPE_* constants.
+[[nodiscard]] const char* WorldTypeName(std::uint32_t worldType) noexcept {
+    constexpr const char* kNames[] = {"Invalid", "Normal", "Survival", "NWTemp",
+        "NuclearWinter", "Private", "OpenCustom", "PublicCustom"};
+    return worldType < std::size(kNames) ? kNames[worldType] : "Unknown";
+}
+
+// The game's region-to-name switch (Steam 1.7.28.16 0x2E03CE0), "Region" cut off.
+// Used for both region bytes.
+[[nodiscard]] const char* RegionName(std::uint8_t worldRegion) noexcept {
+    constexpr const char* kNames[] = {"Global", "Local", "USEast1", "USEast2",
+        "USWest1", "USWest2", "EUCentral1", "EUWest1", "EUWest2", "EUWest3",
+        "APSouth1", "APSouthEast2", "APSouthEast1", "APNorthEast1", "APNorthEast2",
+        "AzureUSSouthCentral", "AzureUSEast", "AzureGermanyWestCentral",
+        "AzureAustraliaEast"};
+    return worldRegion < std::size(kNames) ? kNames[worldRegion] : "Unknown";
+}
+
+[[nodiscard]] const char* PlatformIdFormatName(sync::PlatformIdFormat format) noexcept {
+    constexpr const char* kNames[] = {"", "steamid64", "hex40", "text36", "other"};
+    const auto index = static_cast<std::size_t>(format);
+    return index < std::size(kNames) ? kNames[index] : "";
+}
+
 struct WorldRead final {
     std::vector<WorldPlayer> players;
+    sync::JoinedServer server;
     std::uint64_t worldId{};
     bool inWorld{};
+    bool hasServer{};
 };
 
 [[nodiscard]] ServerReadStatus ReadWorld(WorldRead& read) noexcept {
@@ -34,7 +62,14 @@ struct WorldRead final {
     if (!ReadWorldPlayers(g_addresses, read.players)) {
         return ServerReadStatus::Pending;
     }
-    read.worldId = ReadJoinedWorldId(g_addresses);
+    // read.worldId = ReadJoinedWorldId(g_addresses);
+    // +0x340 is only set by some join paths, the match-make copy by all of them.
+    if (sync::IsJoinedServerHookActive()) {
+        read.hasServer = sync::ReadJoinedServer(read.server);
+        read.worldId = read.hasServer ? read.server.worldId : 0;
+    } else {
+        read.worldId = ReadJoinedWorldId(g_addresses);
+    }
     // The game keeps the world ID after leaving, so the local player has to
     // be in the player map too. Same test as protoSync's UpdateWorld.
     const bool hasLocal = std::any_of(read.players.begin(), read.players.end(),
@@ -56,6 +91,20 @@ struct WorldRead final {
                                    R"({"inWorld":false,"worldId":")");
         json.append(worldId);
         json.push_back('"');
+        if (read.inWorld && read.hasServer) {
+            char fields[256]{};
+            (void)std::snprintf(fields, sizeof(fields),
+                R"(,"worldType":%u,"worldTypeName":"%s","region":%u,"regionName":"%s",)"
+                R"("worldRegion":%u,"worldRegionName":"%s","isOwner":%s)",
+                static_cast<unsigned>(read.server.worldType),
+                WorldTypeName(read.server.worldType),
+                static_cast<unsigned>(read.server.region),
+                RegionName(read.server.region),
+                static_cast<unsigned>(read.server.worldRegion),
+                RegionName(read.server.worldRegion),
+                read.server.isOwner ? "true" : "false");
+            json.append(fields);
+        }
     } catch (...) {
         return false;
     }
@@ -66,8 +115,10 @@ struct WorldRead final {
 
 void ConfigureServerInfo(
     const config::ProtoSyncProfile& profile,
+    const config::PlayerPlatformsProfile& platforms,
     std::uintptr_t moduleBase) noexcept {
     g_hasAddresses = ReadWorldAddresses(profile, moduleBase, g_addresses);
+    g_addresses.platforms = platforms;
 }
 
 ServerReadStatus BuildWorldIdJson(std::string& json) noexcept {
@@ -85,6 +136,21 @@ ServerReadStatus BuildWorldIdJson(std::string& json) noexcept {
         return ServerReadStatus::Pending;
     }
     return ServerReadStatus::Delivered;
+}
+
+ServerReadStatus ReadInWorld(bool& inWorld) noexcept {
+    WorldRead read;
+    const ServerReadStatus status = ReadWorld(read);
+    inWorld = status == ServerReadStatus::Delivered && read.inWorld;
+    return status;
+}
+
+std::uint64_t ReadLocalAccountId() noexcept {
+    return g_hasAddresses ? sync::ReadLocalAccountId(g_addresses) : 0;
+}
+
+std::uint64_t ReadTeamAccountId() noexcept {
+    return g_hasAddresses ? sync::ReadTeamAccountId(g_addresses) : 0;
 }
 
 ServerReadStatus BuildPlayersJson(std::string& json) noexcept {
@@ -122,7 +188,39 @@ ServerReadStatus BuildPlayersJson(std::string& json) noexcept {
             if (!json::AppendString(player.name.data(), json, kMaximumJsonBytes)) {
                 json.append(R"("")");
             }
-            json.append(player.isLocal ? R"(,"isLocal":true})" : R"(,"isLocal":false})");
+            json.append(R"(,"platformIdFormat":")");
+            json.append(PlatformIdFormatName(player.platformIdFormat));
+            json.append(player.isLocal ? R"(","isLocal":true})" : R"(","isLocal":false})");
+        }
+        json.append("]}");
+    } catch (...) {
+        return ServerReadStatus::Pending;
+    }
+    return ServerReadStatus::Delivered;
+}
+
+ServerReadStatus BuildPlatformsJson(std::string& json) noexcept {
+    if (!g_hasAddresses) {
+        return ServerReadStatus::Unavailable;
+    }
+    std::vector<sync::PlayerPlatform> players;
+    if (!sync::ReadPlayerPlatforms(g_addresses, players)) {
+        return ServerReadStatus::Pending;
+    }
+    try {
+        json.assign(R"({"players":[)");
+        bool first = true;
+        for (const sync::PlayerPlatform& player : players) {
+            const std::size_t start = json.size();
+            json.append(first ? R"({"name":)" : R"(,{"name":)");
+            if (!json::AppendString(player.name.data(), json, kMaximumJsonBytes)) {
+                json.resize(start);
+                continue;
+            }
+            json.append(R"(,"platformIdFormat":")");
+            json.append(PlatformIdFormatName(player.format));
+            json.append(R"("})");
+            first = false;
         }
         json.append("]}");
     } catch (...) {

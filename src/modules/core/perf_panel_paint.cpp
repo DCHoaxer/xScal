@@ -31,18 +31,16 @@ struct Rgb final {
 
 namespace theme {
 // Readings near their limit.
-constexpr Rgb kCoral{240, 112, 112};
+constexpr Rgb kCoral{244, 104, 98};
 constexpr Rgb kMuted{164, 158, 138};
 constexpr Rgb kShadow{4, 4, 3};
 }  // namespace theme
 
-// The game's menu text colours (GlobalFunc.COLOR_TEXT_HEADER and
-// COLOR_TEXT_BODY) and shades of them.
-constexpr Rgb kGameHeader{0xF5, 0xCB, 0x5B};
+constexpr Rgb kHighlight{0xFF, 0xFF, 0xCA};
 constexpr Rgb kGameBody{0xFF, 0xFF, 0xCB};
 // Panel text: a warm white, less yellow than the game's body colour, which reads as yellow-green
 // on the near-black panel; labels and dimmed text are shades of it.
-constexpr Rgb kPanelText{0xF4, 0xF0, 0xDE};
+constexpr Rgb kPanelText{0xFF, 0xFC, 0xF0};
 
 struct Palette final {
     Rgb header;
@@ -68,22 +66,27 @@ struct Palette final {
 // Rows that cannot be used, such as a mod whose file is not in Data.
 constexpr Rgb kGreyedOut = dimmed(kPanelText, 38);
 
-constexpr Palette kPalette{kGameHeader, kPanelText, dimmed(kPanelText, 84), dimmed(kPanelText, 64),
-    dimmed(kGameHeader, 22), Rgb{0x1B, 0x1A, 0x16}, Rgb{0x10, 0x10, 0x0E},
+constexpr Palette kPalette{kHighlight, kPanelText, dimmed(kPanelText, 92), dimmed(kPanelText, 74),
+    dimmed(kHighlight, 32), Rgb{0x1B, 0x1A, 0x16}, Rgb{0x10, 0x10, 0x0E},
     // The border uses the game's menu body text colour.
-    kGameBody, dimmed(kGameHeader, 20), Rgb{0x26, 0x24, 0x1E}};
+    kGameBody, dimmed(kHighlight, 26), Rgb{0x26, 0x24, 0x1E}};
 
 
 constexpr std::size_t kGraphCount = 4;
 // The graphs sit in a grid of this many columns.
 constexpr std::size_t kGraphColumns = 2;
 constexpr std::size_t kHistory = 240;
-// Muted tones that sit next to the game's gold and cream: FPS in the header
-// gold, then teal, rose and blue.
-constexpr Rgb kGraphTeal{120, 196, 170};
-constexpr Rgb kGraphRose{214, 126, 150};
-constexpr Rgb kGraphBlue{110, 168, 214};
-constexpr Rgb kGraphColors[kGraphCount] = {kGameHeader, kGraphTeal, kGraphRose, kGraphBlue};
+constexpr Rgb kValueGold{0xF5, 0xCB, 0x5B};
+constexpr Rgb kStripCpu{64, 232, 168};
+constexpr Rgb kStripGpu{255, 178, 72};
+constexpr Rgb kStripVram{84, 184, 255};
+constexpr Rgb kStripRam{255, 112, 160};
+constexpr Rgb kStripTimes{196, 160, 255};
+constexpr Rgb kGraphTeal{92, 206, 176};
+constexpr Rgb kGraphRose{230, 124, 154};
+constexpr Rgb kGraphBlue{100, 174, 230};
+constexpr Rgb kBufferOrange{232, 172, 92};
+constexpr Rgb kGraphColors[kGraphCount] = {kValueGold, kGraphTeal, kGraphRose, kGraphBlue};
 // constexpr const char* kGraphNames[kGraphCount] = {"FPS/60", "CPU", "RAM/PC", "VRAM"};
 constexpr const char* kGraphNames[kGraphCount] = {"FPS", "CPU", "RAM", "VRAM"};
 // The FPS graph's top is the largest sample rounded up to this step, at least
@@ -93,22 +96,17 @@ constexpr float kFpsGraphLeast = 60.0f;
 // Legend entries of a bar per line.
 constexpr std::size_t kLegendColumns = 3;
 // Tab names, in the order of PanelPage.
-constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS", "HUD MODS", "BA2 MODS"};
+constexpr std::array<const char*, kPanelPageCount> kPageNames{"XSCAL", "PLUGINS", "HUD MODS", "BA2 MODS", "HOTKEYS"};
 
 // Parts of the VRAM bar under this many bytes are joined into the "other" part.
 constexpr std::uint64_t kVramPieceLeast = 100ull << 20;
 
 constexpr std::uint32_t kPanelWidth = 264;
-// Most rows the panel can hold: normal rows, small rows, dividers.
-constexpr std::uint32_t kMostRows = 21;
-// Option rows and their group headings in the frame section.
-constexpr std::uint32_t kMostSettingRows = 40;
-constexpr std::uint32_t kMostSmallRows = 7;
-constexpr std::uint32_t kMostDividers = 7;
-// Rows of a Plugins, HUD Mods or BA2 Mods list shown at once; longer lists scroll.
-constexpr std::uint32_t kMostListRows = 20;
-// constexpr std::uint32_t kBarCount = 2;
-constexpr std::uint32_t kBarCount = 1;
+constexpr std::size_t kMostPluginTimings = 3;
+constexpr std::size_t kMostStripPlugins = 5;
+constexpr double kLeastPluginMs = 0.05;
+// less than this shows as 0.0
+constexpr double kLeastMenuMs = 0.05;
 constexpr std::uint32_t kSmallestText = 8;
 constexpr std::uint32_t kLeastLayoutScale = 73;
 
@@ -207,24 +205,6 @@ constexpr std::uint32_t kSectionCount = 2;
     return scaled(12, layoutScale(pct));
 }
 
-struct BoxSize final {
-    std::uint32_t width;
-    std::uint32_t height;
-};
-
-// The biggest picture the panel can need at this scale.
-[[nodiscard]] BoxSize boxSizeFor(std::uint32_t pct) noexcept {
-    const Measures m = measuresFor(pct);
-    const std::uint32_t graphs = m.divider + graphsHeight(m);
-    // Six parts at most: five named and the OTH part.
-    const std::uint32_t bars = m.graphGap + kBarCount * barStep(m, 6);
-    return BoxSize{
-        m.width,
-        m.top + m.bottom + (kSectionCount - 1) * sectionGap(pct) + m.hero +
-            (kMostRows + kMostSettingRows) * m.step + (kMostSmallRows + 1) * m.smallStep +
-            kMostDividers * m.divider + bars + graphs};
-}
-
 enum class Unit : std::uint8_t { Bytes, Micros };
 
 struct Piece final {
@@ -267,6 +247,7 @@ struct Row final {
     // Plugin rows: a box left of the name, filled when checked.
     bool hasCheck{};
     bool checked{};
+    std::optional<Rgb> swatch;
     // Tabs: the tab row has the keyboard focus.
     bool marked{};
     // Tabs: index of the open page in kPageNames.
@@ -448,7 +429,6 @@ struct Places final {
     std::vector<std::uint32_t> below;
     std::uint32_t footer{};
     std::array<Section, kSectionCount> sections{};
-    std::uint32_t height{};
 };
 
 struct Layout final {
@@ -457,7 +437,8 @@ struct Layout final {
     const Row* footer;
 };
 
-[[nodiscard]] Places placesFor(const Layout& layout, std::uint32_t pct) {
+// graphs and footer stick to the bottom so other rows don't move them
+[[nodiscard]] Places placesFor(const Layout& layout, std::uint32_t pct, std::uint32_t height) {
     const Measures m = measuresFor(pct);
     const std::uint32_t gap = sectionGap(pct);
     Places places;
@@ -491,7 +472,16 @@ struct Layout final {
     }
     places.sections[1].bottom = y;
     y += m.bottom;
-    places.height = y;
+    if (y < height) {
+        const std::uint32_t free = height - y;
+        for (std::uint32_t& top : places.graphs)
+            top += free;
+        for (std::uint32_t& top : places.below)
+            top += free;
+        places.footer += free;
+        places.sections[1].top += free;
+        places.sections[1].bottom += free;
+    }
     return places;
 }
 
@@ -642,11 +632,12 @@ public:
         if (x0 >= x1 || y0 >= y1)
             return;
         const std::uint8_t px[4] = {color.b, color.g, color.r, 0xFF};
-        for (std::uint32_t y = y0; y < y1; ++y) {
-            std::uint8_t* row = pixels_.data() + (static_cast<std::size_t>(y) * width_ + x0) * 4;
-            for (std::uint32_t x = x0; x < x1; ++x, row += 4)
-                std::memcpy(row, px, 4);
-        }
+        const std::size_t pitch = static_cast<std::size_t>(width_) * 4;
+        std::uint8_t* const first = pixels_.data() + y0 * pitch + x0 * 4;
+        for (std::uint32_t x = 0; x < x1 - x0; ++x)
+            std::memcpy(first + x * 4, px, 4);
+        for (std::uint32_t y = 1; y < y1 - y0; ++y)
+            std::memcpy(first + y * pitch, first, (x1 - x0) * 4);
     }
 
     // A frame of the given thickness around the rectangle [x0, x1) x [y0, y1).
@@ -746,6 +737,10 @@ private:
     Palette palette_{kPalette};
 };
 
+[[nodiscard]] std::uint32_t swatchSide(Face face) noexcept {
+    return std::max<std::uint32_t>(face.px * 3 / 5, 4);
+}
+
 void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::uint32_t pct) {
     const Measures m = measuresFor(pct);
     const std::uint32_t line = borderWidth(pct);
@@ -789,10 +784,16 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
             const std::uint32_t boxTop = y + (face.px > side ? (face.px - side) / 2 : 0) + line;
             const std::uint32_t boxLeft = m.pad;
             c.strokeRect(boxLeft, boxTop, boxLeft + side, boxTop + side, line,
-                row.checked ? c.palette().header : c.palette().muted);
+                row.checked ? kValueGold : c.palette().muted);
             if (row.checked && side > 4 * line)
                 c.fillRect(boxLeft + 2 * line, boxTop + 2 * line, boxLeft + side - 2 * line,
-                    boxTop + side - 2 * line, c.palette().header);
+                    boxTop + side - 2 * line, kValueGold);
+            nameLeft = left + static_cast<int>(side) + c.textWidth(" ", face) * 2;
+        }
+        if (row.swatch) {
+            const std::uint32_t side = swatchSide(face);
+            const std::uint32_t boxTop = y + (face.px - side) / 2 + line;
+            c.fillRect(m.pad, boxTop, m.pad + side, boxTop + side, *row.swatch);
             nameLeft = left + static_cast<int>(side) + c.textWidth(" ", face) * 2;
         }
         c.text(nameLeft, static_cast<int>(y), row.label.c_str(), face,
@@ -824,19 +825,27 @@ void drawRow(Canvas& c, const Row& row, std::uint32_t y, std::uint32_t w, std::u
         break;
     }
     case RowKind::Tabs: {
-        // Equal cells. The open tab has its name in the header colour and a
-        // line under it; with the keyboard on the tab row the open cell is
-        // filled too.
-        const Face face{m.face, true};
-        const std::uint32_t across = static_cast<std::uint32_t>(right - left);
+        const int across = right - left;
+        const auto namesWidth = [&c](Face face) {
+            int sum = 0;
+            for (const char* name : kPageNames)
+                sum += c.textWidth(name, face);
+            return sum;
+        };
+        const int count = static_cast<int>(kPageNames.size());
+        Face face{m.face, true};
+        if (namesWidth(face) + count * c.textWidth("  ", face) > across)
+            face.px = m.smallFace;
+        const int spare = std::max(across - namesWidth(face), 0);
+        int before = 0;
         const std::uint32_t cellTop = y > m.top / 2 ? y - m.top / 2 : y;
         const std::uint32_t cellBottom = y + m.step;
         for (std::size_t i = 0; i < kPageNames.size(); ++i) {
             const bool open = i == row.tab;
-            const std::uint32_t x0 =
-                m.pad + static_cast<std::uint32_t>(i * across / kPageNames.size());
-            const std::uint32_t x1 =
-                m.pad + static_cast<std::uint32_t>((i + 1) * across / kPageNames.size());
+            const int at = static_cast<int>(i);
+            const auto x0 = static_cast<std::uint32_t>(left + before + spare * at / count);
+            before += c.textWidth(kPageNames[i], face);
+            const auto x1 = static_cast<std::uint32_t>(left + before + spare * (at + 1) / count);
             if (open && row.marked)
                 c.fillRect(x0, cellTop, x1, cellBottom, c.palette().selection);
             if (open)
@@ -949,7 +958,7 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
 
 // The background and the border of a panel height pixels high.
 [[gnu::noinline]] void drawFrame(Canvas& c, std::uint32_t w, std::uint32_t height, std::uint32_t line) {
-    c.clear(c.palette().background);
+    c.fillRect(0, 0, w, height, c.palette().background);
     c.strokeRect(0, 0, w, height, line, c.palette().border);
 }
 
@@ -991,11 +1000,19 @@ void drawMark(Canvas& c, std::uint32_t top, std::uint32_t w, std::uint32_t pct) 
 // One reading of the overlay strip. widest is the longest text value can
 // take, so the strip keeps its width and the readings do not move.
 struct StripItem final {
-    const char* label{""};
+    std::string label;
     std::string value;
     const char* widest{""};
     Rgb color{};
 };
+
+struct StripTime final {
+    std::string name;
+    std::string current;
+    std::string average;
+    std::string worst;
+};
+constexpr const char* kListHeading = "MS PER FRAME";
 
 [[nodiscard]] Row pluginRow(const PanelPlugin& plugin, const Palette& palette) {
     if (plugin.missing) {
@@ -1005,7 +1022,7 @@ struct StripItem final {
         row.checked = false;
         return row;
     }
-    Row row = plugin.enabled ? metric(plugin.name, "ON", palette.header, true)
+    Row row = plugin.enabled ? metric(plugin.name, "ON", kValueGold, true)
                              : metric(plugin.name, "OFF", palette.muted);
     row.hasCheck = true;
     row.checked = plugin.enabled;
@@ -1020,8 +1037,13 @@ struct PanelPainter::State {
     // The newest reading of each graph, shown in its corner.
     std::array<std::string, kGraphCount> graphValues;
     bool compact{};
-    std::array<StripItem, 6> strip;
+    bool stripTimings{};
+    std::vector<StripItem> strip;
+    std::vector<StripTime> stripTimes;
+    int listNameWidth{};
+    PanelRect listBox{};
     std::vector<Row> fpsRows;
+    std::vector<Row> timingRows;
     std::vector<Row> below;
     Row footer;
     PanelRect box{};
@@ -1034,12 +1056,19 @@ struct PanelPainter::State {
     std::vector<PanelPlugin> ba2Mods;
     std::string ba2Status;
     bool ba2StatusFailed{};
-    std::optional<std::string> listInput;
+    std::optional<std::vector<PanelAddRow>> addRows;
     std::string hudStatus;
     bool hudStatusFailed{};
     // First list row shown on each page when its list is taller than the panel.
     std::array<std::size_t, kPanelPageCount> listScroll{};
     std::optional<std::size_t> selectedPlugin;
+    PanelHotkeys hotkeys;
+    std::optional<std::size_t> hoveredKey;
+    std::optional<std::size_t> pickedHotkey;
+    bool waitsForKey{};
+    std::string hotkeyStatus;
+    PanelPoint keyboardAt{};
+    std::uint32_t quarter{};
     bool tabsSelected{};
     std::string gameVersion;
     std::string xscalVersion;
@@ -1048,6 +1077,12 @@ struct PanelPainter::State {
     std::uint32_t drawnHeight{};
     // Width of the border line of the last Paint.
     std::uint32_t borderLine{};
+
+    PanelRect sideBox{};
+
+    void drawKeyboard(std::uint32_t left, std::uint32_t pct);
+    void drawHotkeyList(std::uint32_t left, std::uint32_t top, std::uint32_t right, std::uint32_t bottom,
+        std::uint32_t pct);
 };
 
 PanelPainter::PanelPainter() noexcept : state_(std::make_unique<State>()) {}
@@ -1081,12 +1116,8 @@ void PanelPainter::SetHudMods(std::vector<PanelPlugin> mods, std::string status,
     state_->hudStatusFailed = failed;
 }
 
-void PanelPainter::SetListInput(std::optional<std::string> text) noexcept {
-    try {
-        state_->listInput = std::move(text);
-    } catch (...) {
-        state_->listInput.reset();
-    }
+void PanelPainter::SetAddRows(std::optional<std::vector<PanelAddRow>> rows) noexcept {
+    state_->addRows = std::move(rows);
 }
 
 void PanelPainter::SetBa2Mods(std::vector<PanelPlugin> mods, std::string status, bool failed) noexcept {
@@ -1101,6 +1132,10 @@ void PanelPainter::SetSelectedPlugin(std::optional<std::size_t> index) noexcept 
 
 void PanelPainter::SetTabsSelected(bool selected) noexcept {
     state_->tabsSelected = selected;
+}
+
+void PanelPainter::SetStripTimings(bool shown) noexcept {
+    state_->stripTimings = shown;
 }
 
 void PanelPainter::SetCompact(bool compact) noexcept {
@@ -1142,45 +1177,88 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
             ? format("%.0f%%", graphRatio(n.vramUsedBytes, n.vramBudgetBytes) * 100.0)
             : std::string("N/A")};
 
+    const bool loadKnown = n.gpuPercent >= 0.0;
     s.strip = {
         StripItem{"FPS", output ? format("%.0f / %.0f", n.fps, n.outputFps) : format("%.0f", n.fps),
-            output ? "888 / 888" : "888", p.header},
+            output ? "888 / 888" : "888", kHighlight},
         StripItem{"", frameText, "88.8 MS", p.text},
-        StripItem{"CPU", cpuText, "100%", p.text},
-        StripItem{"GPU", gpuText, "88.8 MS", p.text},
-        StripItem{"VRAM", format("%.1f GB", toGb(n.vramUsedBytes)), "88.8 GB", vramHigh ? theme::kCoral : p.text},
-        StripItem{"RAM", ramText, "88.8 GB", p.text}};
+        StripItem{"CPU", cpuText, "100%", kStripCpu},
+        StripItem{loadKnown ? "" : "GPU", gpuText, "88.8 MS", kStripGpu},
+        StripItem{"VRAM", format("%.1f / %.1f GB", toGb(n.vramUsedBytes), toGb(n.vramBudgetBytes)),
+            "88.8 / 88.8 GB", vramHigh ? theme::kCoral : kStripVram},
+        StripItem{"RAM", ramText, "88.8 GB", kStripRam}};
+    if (loadKnown)
+        s.strip.insert(s.strip.begin() + 3, StripItem{"GPU", format("%.0f%%", n.gpuPercent), "100%", kStripGpu});
+    s.stripTimes.clear();
+    if (s.stripTimings) {
+        const auto addTimes = [&](const std::string& label, const timing::Timing& timing) {
+            s.stripTimes.push_back(StripTime{label, format("%.1f", timing.currentMs),
+                format("%.1f", timing.averageMs), format("%.1f", timing.worstMs)});
+        };
+        addTimes("HUDMenu.swf", n.timings.hud);
+        if (!n.timings.menu.name.empty() && n.timings.menu.averageMs >= kLeastMenuMs)
+            addTimes(n.timings.menu.name, n.timings.menu);
+        addTimes("ALL PLUGINS", n.timings.allPlugins);
+        for (std::size_t i = 0; i < std::min(n.timings.plugins.size(), kMostStripPlugins); ++i) {
+            if (n.timings.plugins[i].averageMs < kLeastPluginMs)
+                break;
+            addTimes(n.timings.plugins[i].name, n.timings.plugins[i]);
+        }
+    }
 
     // FPS large with the frame time on the right. With Frame Generation on,
     // FPS shows what the game renders and, after it, what reaches the screen.
     s.fpsRows.clear();
-    Row fps = metric("FPS", format("%.1f", n.fps), p.header, true);
+    Row fps = metric("FPS", format("%.1f", n.fps), kValueGold, true);
     fps.hero = true;
     fps.note = frameText;
     if (output) {
         fps.secondValue = format("%.1f OUT", n.outputFps);
-        fps.secondColor = p.text;
+        fps.secondColor = kValueGold;
     }
     s.fpsRows.push_back(std::move(fps));
     if (n.frameGenerationOn)
-        s.fpsRows.push_back(metric("FRAME GEN", "ON", p.text, true));
+        s.fpsRows.push_back(metric("FRAME GEN", "ON", kValueGold, true));
 
     // GPU, CPU and memory follow the frame numbers in the same section, each after a divider.
     s.fpsRows.push_back(dividerRow());
-    s.fpsRows.push_back(metric("GPU SPAN", gpuText, n.gpuSpanMs >= 0.0 ? p.text : p.muted));
+    s.fpsRows.push_back(metric("GPU SPAN", gpuText, n.gpuSpanMs >= 0.0 ? kValueGold : p.muted));
 
     s.fpsRows.push_back(dividerRow());
     // Game and whole-PC CPU load share one row: "GAME%/PC%".
     const std::string cpuPc = n.systemCpuPercent >= 0.0 ? format("%.0f%%", n.systemCpuPercent) : "N/A";
     if (n.cpuPercent >= 0.0 || n.systemCpuPercent >= 0.0)
-        s.fpsRows.push_back(pairMetric("CPU GAME/PC", cpuText + "/", p.text, cpuPc, p.header));
+        s.fpsRows.push_back(pairMetric("CPU GAME/PC", cpuText + "/", kValueGold, cpuPc, kValueGold));
     else
         s.fpsRows.push_back(metric("CPU GAME/PC", cpuText + "/" + cpuPc, p.muted));
 
     s.fpsRows.push_back(dividerRow());
-    s.fpsRows.push_back(metric("GAME RAM", ramText, p.text));
-    s.fpsRows.push_back(pairMetric("VRAM", format("%.1f/", toGb(n.vramUsedBytes)), vramHigh ? theme::kCoral : p.text,
-        format("%.1f GB", toGb(n.vramBudgetBytes)), p.header));
+    s.fpsRows.push_back(metric("GAME RAM", ramText, kValueGold));
+    s.fpsRows.push_back(pairMetric("VRAM", format("%.1f/", toGb(n.vramUsedBytes)), vramHigh ? theme::kCoral : kValueGold,
+        format("%.1f GB", toGb(n.vramBudgetBytes)), kValueGold));
+
+    s.timingRows.clear();
+    s.timingRows.push_back(dividerRow());
+    const auto timingRow = [&](std::string_view label, const timing::Timing& timing) {
+        return metric(label,
+            format("%.1f/%.1f/%.1f", timing.currentMs, timing.averageMs, timing.worstMs), kValueGold);
+    };
+    Row timesHeading = metric("MS PER FRAME", "CUR/AVG/MAX", p.muted);
+    timesHeading.isSmall = true;
+    s.timingRows.push_back(std::move(timesHeading));
+    s.timingRows.push_back(timingRow("HUDMenu.swf", n.timings.hud));
+    if (!n.timings.menu.name.empty() && n.timings.menu.averageMs >= kLeastMenuMs)
+        s.timingRows.push_back(timingRow(n.timings.menu.name, n.timings.menu));
+    s.timingRows.push_back(timingRow("ALL PLUGINS", n.timings.allPlugins));
+    std::size_t shownPlugins = 0;
+    for (const timing::Timing& plugin : n.timings.plugins) {
+        if (shownPlugins == kMostPluginTimings || plugin.averageMs < kLeastPluginMs)
+            break;
+        Row row = timingRow(plugin.name, plugin);
+        row.isSmall = true;
+        s.timingRows.push_back(std::move(row));
+        ++shownPlugins;
+    }
 
     s.footer = metric(s.gameVersion, s.xscalVersion, s.canvas.palette().muted);
     s.footer.isSmall = true;
@@ -1202,9 +1280,9 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
                 Piece{"RT", "RENDER TARGETS", r.bytes[kind(ResourceKind::RenderTarget)], true,
                     r.count[kind(ResourceKind::RenderTarget)], kGraphRose},
                 Piece{"DS", "DEPTH TARGETS", r.bytes[kind(ResourceKind::Depth)], true,
-                    r.count[kind(ResourceKind::Depth)], Rgb{160, 138, 210}},
+                    r.count[kind(ResourceKind::Depth)], Rgb{168, 140, 228}},
                 Piece{"BUF", "BUFFERS", r.bytes[kind(ResourceKind::Buffer)], true,
-                    r.count[kind(ResourceKind::Buffer)], Rgb{222, 170, 98}},
+                    r.count[kind(ResourceKind::Buffer)], kBufferOrange},
                 Piece{"SWP", "SWAP CHAIN", n.backBufferBytes, false, 0, kGraphTeal}};
             std::uint64_t sum = 0;
             for (const Piece& piece : all)
@@ -1228,6 +1306,230 @@ void PanelPainter::AddSample(const PanelNumbers& n) noexcept {
     s.made = true;
 }
 
+namespace {
+
+constexpr std::uint32_t kKeyboardColumns = 90;
+constexpr std::uint32_t kKeyboardRows = 30;
+
+// no red, that marks conflicts
+constexpr Rgb kModColors[]{{245, 203, 91}, {100, 174, 230}, {92, 206, 130}, {196, 160, 255}, {255, 160, 80},
+    {90, 220, 220}, {255, 150, 200}, {190, 220, 90}, {150, 160, 255}, {210, 170, 130}, {60, 170, 150},
+    {225, 225, 225}};
+
+[[nodiscard]] Rgb modColor(std::size_t user) noexcept {
+    return kModColors[user % std::size(kModColors)];
+}
+
+[[nodiscard]] Row modRow(const PanelKeyUser& user, std::size_t index, const Palette& colors) {
+    Row row = metric(user.name, user.conflict ? "CONFLICT" : user.detected ? "DETECTED" : "",
+        user.conflict ? theme::kCoral : colors.muted);
+    row.labelColor = user.detected ? colors.muted : colors.text;
+    row.swatch = modColor(index);
+    return row;
+}
+
+void drawStripes(Canvas& c, const PanelRect& at, const std::vector<Rgb>& stripes) noexcept {
+    const auto count = static_cast<std::uint32_t>(stripes.size());
+    for (std::uint32_t i = 0; i < count; ++i)
+        c.fillRect(at.x + at.width * i / count, at.y, at.x + at.width * (i + 1) / count, at.y + at.height,
+            stripes[i]);
+}
+
+}  // namespace
+
+void PanelPainter::State::drawKeyboard(std::uint32_t left, std::uint32_t pct) {
+    Canvas& c = canvas;
+    const Measures m = measuresFor(pct);
+    const std::uint32_t line = borderWidth(pct);
+    const Palette& colors = c.palette();
+    const std::size_t selected = std::min(selectedPlugin.value_or(0), hotkeys.users.size());
+    std::array<std::vector<Rgb>, 256> listed;
+    std::array<std::vector<Rgb>, 256> registered;
+    std::bitset<256> conflicts;
+    const auto add = [](std::vector<Rgb>& stripes, Rgb color) {
+        const bool isIn = std::ranges::any_of(stripes, [color](Rgb other) {
+            return other.r == color.r && other.g == color.g && other.b == color.b;
+        });
+        if (!isIn)
+            stripes.push_back(color);
+    };
+    for (const PanelHotkey& hotkey : hotkeys.hotkeys) {
+        if (hotkey.key == 0 || (selected != 0 && hotkey.user != selected - 1))
+            continue;
+        add(hotkey.described || selected != 0 ? listed[hotkey.key] : registered[hotkey.key], modColor(hotkey.user));
+        if (hotkey.conflict)
+            conflicts.set(hotkey.key);
+    }
+    const std::uint8_t pickedKey = pickedHotkey ? hotkeys.hotkeys[*pickedHotkey].key : std::uint8_t{};
+
+    const Face face{m.face, true};
+    for (std::size_t i = 0; i < hotkeys.caps.size(); ++i) {
+        const PanelKeyCap& cap = hotkeys.caps[i];
+        const std::uint32_t x0 = left + keyboardAt.x + cap.x * quarter;
+        const std::uint32_t y0 = keyboardAt.y + cap.y * quarter;
+        const std::uint32_t wide = cap.width * quarter - 2 * line;
+        const std::uint32_t high = cap.height * quarter - 2 * line;
+        const bool hasHotkey = !listed[cap.key].empty();
+        const bool hovered = hoveredKey == i || (pickedKey != 0 && cap.key == pickedKey);
+        c.fillRect(x0, y0, x0 + wide, y0 + high, colors.graphBackground);
+        drawStripes(c, {x0, y0, wide, high}, listed[cap.key]);
+        const std::uint32_t strip = std::max<std::uint32_t>(quarter / 2, 3);
+        drawStripes(c, {x0, y0 + high - strip, wide, strip}, registered[cap.key]);
+        if (hovered)
+            c.strokeRect(x0, y0, x0 + wide, y0 + high, 2 * line, colors.border);
+        else if (conflicts[cap.key])
+            c.strokeRect(x0, y0, x0 + wide, y0 + high, 3 * line, theme::kCoral);
+        else
+            c.strokeRect(x0, y0, x0 + wide, y0 + high, line, colors.divider);
+        const std::string label = c.fitted(cap.label, face, static_cast<int>(wide - 2 * line));
+        c.text(static_cast<int>(x0 + wide / 2) - c.textWidth(label.c_str(), face) / 2,
+            static_cast<int>(y0 + high / 2) - static_cast<int>(m.face) / 2, label.c_str(), face,
+            hasHotkey ? colors.background : colors.muted, 0);
+    }
+}
+
+void PanelPainter::State::drawHotkeyList(
+    std::uint32_t left, std::uint32_t top, std::uint32_t right, std::uint32_t bottom, std::uint32_t pct) {
+    struct Line final {
+        std::size_t user;
+        std::string keys;
+        std::string action;
+        bool conflict;
+        bool described{true};
+        bool picked{};
+    };
+    Canvas& c = canvas;
+    const Measures m = measuresFor(pct);
+    const Palette& colors = c.palette();
+    const std::size_t fits = bottom > top ? (bottom - top) / m.step : 0;
+    if (fits == 0)
+        return;
+    const std::size_t selected = std::min(selectedPlugin.value_or(0), hotkeys.users.size());
+    const PanelKeyCap* const hovered =
+        hoveredKey && *hoveredKey < hotkeys.caps.size() ? &hotkeys.caps[*hoveredKey] : nullptr;
+    std::vector<Line> lines;
+    for (std::size_t i = 0; i < hotkeys.hotkeys.size(); ++i) {
+        const PanelHotkey& hotkey = hotkeys.hotkeys[i];
+        if (hovered != nullptr ? hovered->key == 0 || hotkey.key != hovered->key
+                               : selected == 0 ? !hotkey.described : hotkey.user != selected - 1)
+            continue;
+        const bool picked = pickedHotkey == i;
+        std::string action = hotkey.action;
+        if (!hotkey.modKeyName.empty())
+            action += ", CHANGED FROM " + hotkey.modKeyName;
+        lines.push_back({hotkey.user, picked && waitsForKey ? "PRESS A KEY" : hotkey.keys, std::move(action),
+            hotkey.conflict, hotkey.described, picked});
+    }
+    for (std::size_t i = 0; hovered == nullptr && selected == 0 && i < hotkeys.users.size(); ++i) {
+        if (!hotkeys.users[i].keyNames.empty())
+            lines.push_back({i, "", "USES " + hotkeys.users[i].keyNames, false, false});
+    }
+    if (hovered == nullptr && selected != 0 && hotkeys.users[selected - 1].otherKeys != 0)
+        lines.push_back({selected - 1, "", std::to_string(hotkeys.users[selected - 1].otherKeys) +
+            " OTHER KEYS THAT OPEN NOTHING", false, false});
+    const Face plain{m.face, false};
+    const Face bold{m.face, true};
+    if (lines.empty()) {
+        c.text(static_cast<int>(left), static_cast<int>(top),
+            hovered != nullptr ? (hovered->label + ": FREE").c_str() : "NO MOD USES A KEY", plain, colors.muted, 0);
+        return;
+    }
+    const int gap = static_cast<int>(m.pad);
+    int keysWidth = 0;
+    int nameWidth = 0;
+    for (const Line& entry : lines) {
+        keysWidth = std::max(keysWidth, c.textWidth(entry.keys.c_str(), bold));
+        nameWidth = std::max(nameWidth, c.textWidth(hotkeys.users[entry.user].name.c_str(), bold));
+    }
+    const std::uint32_t side = swatchSide(plain);
+    const int nameAt = static_cast<int>(left + side) + gap;
+    const int keysAt = nameAt + nameWidth + 2 * gap;
+    const int actionAt = keysAt + keysWidth + (keysWidth != 0 ? 2 * gap : 0);
+    const int room = static_cast<int>(right) - actionAt;
+    std::size_t row = 0;
+    std::size_t first = 0;
+    if (lines.size() > fits) {
+        const auto picked = static_cast<std::size_t>(std::ranges::find(lines, true, &Line::picked) - lines.begin());
+        const std::size_t shown = std::max<std::size_t>(fits - 1, 1);
+        if (picked != lines.size() && picked >= shown)
+            first = picked + 1 - shown;
+    }
+    for (std::size_t i = first; i < lines.size(); ++i) {
+        const Line& entry = lines[i];
+        if (row + 1 == fits && row != 0 && i + 1 < lines.size()) {
+            c.text(nameAt, static_cast<int>(top + row * m.step),
+                (std::to_string(lines.size() - i) + " MORE").c_str(), plain, colors.muted, 0);
+            return;
+        }
+        const Rgb color = modColor(entry.user);
+        const auto y = top + static_cast<std::uint32_t>(row) * m.step;
+        const std::uint32_t boxTop = y + (m.face - side) / 2 + borderWidth(pct);
+        if (entry.picked)
+            c.fillRect(left - m.pad / 2, y, right, y + m.step, colors.selection);
+        c.fillRect(left, boxTop, left + side, boxTop + side, color);
+        c.text(nameAt, static_cast<int>(y), hotkeys.users[entry.user].name.c_str(), bold, color, 0);
+        c.text(keysAt, static_cast<int>(y), entry.keys.c_str(), bold,
+            entry.conflict ? theme::kCoral : colors.text, 0);
+        std::string rest = entry.action;
+        const std::size_t most = lines.size() == 1 ? fits - row : 1;
+        for (std::size_t part = 0; part < most && !rest.empty(); ++part) {
+            std::string text = c.fitted(rest, plain, room);
+            if (text.empty())
+                break;
+            if (text.size() < rest.size() && part + 1 < most) {
+                const std::size_t space = text.rfind(' ');
+                if (space != std::string::npos && space != 0)
+                    text.resize(space + 1);
+            }
+            c.text(actionAt, static_cast<int>(top + row * m.step), text.c_str(), plain,
+                entry.described ? colors.text : colors.muted, 0);
+            rest.erase(0, text.size());
+            ++row;
+        }
+    }
+}
+
+void PanelPainter::SetHotkeys(PanelHotkeys hotkeys) noexcept {
+    state_->hotkeys = std::move(hotkeys);
+    state_->pickedHotkey.reset();
+}
+
+void PanelPainter::SetPickedHotkey(std::optional<std::size_t> hotkey, bool waitsForKey) noexcept {
+    state_->pickedHotkey = hotkey && *hotkey < state_->hotkeys.hotkeys.size() ? hotkey : std::nullopt;
+    state_->waitsForKey = waitsForKey;
+}
+
+void PanelPainter::SetHotkeyStatus(std::string status) noexcept {
+    state_->hotkeyStatus = std::move(status);
+}
+
+void PanelPainter::SetHoveredKey(std::optional<std::size_t> cap) noexcept {
+    state_->hoveredKey = cap;
+}
+
+std::optional<std::size_t> PanelPainter::KeyNear(PanelPoint point) const noexcept {
+    const State& s = *state_;
+    if (s.sideBox.width == 0)
+        return std::nullopt;
+    const auto away = [](std::uint32_t at, std::uint32_t begin, std::uint32_t end) -> std::uint64_t {
+        return at < begin ? begin - at : at >= end ? at - end + 1 : 0;
+    };
+    std::optional<std::size_t> nearest;
+    std::uint64_t least = UINT64_MAX;
+    for (std::size_t i = 0; i < s.hotkeys.caps.size(); ++i) {
+        const PanelKeyCap& cap = s.hotkeys.caps[i];
+        const std::uint32_t x = s.sideBox.x + s.keyboardAt.x + cap.x * s.quarter;
+        const std::uint32_t y = s.keyboardAt.y + cap.y * s.quarter;
+        const std::uint64_t dx = away(point.x, x, x + cap.width * s.quarter);
+        const std::uint64_t dy = away(point.y, y, y + cap.height * s.quarter);
+        if (dx * dx + dy * dy < least) {
+            least = dx * dx + dy * dy;
+            nearest = i;
+        }
+    }
+    return nearest;
+}
+
 bool PanelPainter::Paint(
     std::uint32_t outputWidth, std::uint32_t outputHeight, std::optional<PanelPoint> cursor) noexcept {
     State& s = *state_;
@@ -1238,7 +1540,6 @@ bool PanelPainter::Paint(
 
     const std::uint32_t pct = uiScale(outputHeight);
     const Measures m = measuresFor(pct);
-    const BoxSize box = boxSizeFor(pct);
 
     if (s.compact) {
         // One line: each label in the muted colour, then its value right-
@@ -1249,49 +1550,87 @@ bool PanelPainter::Paint(
         const std::uint32_t pad = scaled(7, lp);
         const std::uint32_t gap = scaled(12, lp);
         const int space = s.canvas.textWidth(" ", label);
-        std::uint32_t across = pad;
-        std::vector<std::uint32_t> rooms;
-        for (const StripItem& item : s.strip) {
-            const int labelWidth = item.label[0] == '\0' ? 0 : s.canvas.textWidth(item.label, label) + space;
-            const int room = std::max(s.canvas.textWidth(item.widest, value),
-                s.canvas.textWidth(item.value.c_str(), value));
-            rooms.push_back(static_cast<std::uint32_t>(std::max(room, 0)));
-            across += static_cast<std::uint32_t>(std::max(labelWidth, 0)) + rooms.back() + gap;
-        }
-        across = across - gap + pad;
+        const auto labelRoom = [&](const StripItem& item) {
+            return item.label.empty()
+                ? 0u : static_cast<std::uint32_t>(std::max(s.canvas.textWidth(item.label.c_str(), label) + space, 0));
+        };
+        const auto valueRoom = [&](const StripItem& item) {
+            return static_cast<std::uint32_t>(std::max({s.canvas.textWidth(item.widest, value),
+                s.canvas.textWidth(item.value.c_str(), value), 0}));
+        };
+        std::uint32_t across = 2 * pad - gap;
+        for (const StripItem& item : s.strip)
+            across += labelRoom(item) + valueRoom(item) + gap;
         const std::uint32_t high = scaled(20, lp);
-        if (!s.canvas.resize(across, high))
+
+        const bool hasList = !s.stripTimes.empty();
+        const std::uint32_t rowHigh = scaled(17, lp);
+        const auto column = static_cast<std::uint32_t>(std::max(s.canvas.textWidth("888.8", value), 0)) + gap;
+        std::uint32_t listWidth = 0;
+        if (hasList) {
+            // never shrinks, so the columns stay put
+            for (const StripTime& time : s.stripTimes)
+                s.listNameWidth = std::max({s.listNameWidth, s.canvas.textWidth(time.name.c_str(), label),
+                    s.canvas.textWidth(kListHeading, label)});
+            listWidth = 2 * pad + static_cast<std::uint32_t>(s.listNameWidth) + 3 * column;
+        }
+        const std::uint32_t listHigh =
+            hasList ? rowHigh * static_cast<std::uint32_t>(s.stripTimes.size() + 1) + scaled(3, lp) : 0;
+        const std::uint32_t mostHigh =
+            hasList ? rowHigh * static_cast<std::uint32_t>(kMostStripPlugins + 4) + scaled(3, lp) : 0;
+        if (!s.canvas.resize(std::max(across, listWidth), high + mostHigh))
             return false;
         Canvas& c = s.canvas;
         c.clear(c.palette().background);
         // A thin line in the header colour under the strip.
         c.fillRect(0, high - 1, across, high, c.palette().divider);
-        const int top = static_cast<int>((high - m.face) / 2) - 1;
         const int shade = shadowOffset(pct);
+        const int top = static_cast<int>((high - m.face) / 2) - 1;
         int x = static_cast<int>(pad);
-        for (std::size_t i = 0; i < s.strip.size(); ++i) {
-            const StripItem& item = s.strip[i];
-            if (item.label[0] != '\0') {
-                c.text(x, top, item.label, label, c.palette().muted, shade);
-                x += c.textWidth(item.label, label) + space;
-            }
-            x += static_cast<int>(rooms[i]);
+        for (const StripItem& item : s.strip) {
+            if (!item.label.empty())
+                c.text(x, top, item.label.c_str(), label, c.palette().muted, shade);
+            x += static_cast<int>(labelRoom(item) + valueRoom(item));
             c.textRight(x, top, item.value.c_str(), value, item.color, shade);
             x += static_cast<int>(gap);
         }
+        if (hasList) {
+            const int left = static_cast<int>(pad);
+            const int worstAt = static_cast<int>(listWidth - pad);
+            const int averageAt = worstAt - static_cast<int>(column);
+            const int currentAt = averageAt - static_cast<int>(column);
+            int y = static_cast<int>(high + (rowHigh - m.face) / 2);
+            c.text(left, y, kListHeading, label, c.palette().muted, shade);
+            c.textRight(currentAt, y, "CUR", label, c.palette().muted, shade);
+            c.textRight(averageAt, y, "AVG", label, c.palette().muted, shade);
+            c.textRight(worstAt, y, "MAX", label, c.palette().muted, shade);
+            for (const StripTime& time : s.stripTimes) {
+                y += static_cast<int>(rowHigh);
+                c.text(left, y, time.name.c_str(), label, c.palette().text, shade);
+                c.textRight(currentAt, y, time.current.c_str(), value, kStripTimes, shade);
+                c.textRight(averageAt, y, time.average.c_str(), value, kStripTimes, shade);
+                c.textRight(worstAt, y, time.worst.c_str(), value, kStripTimes, shade);
+            }
+            c.fillRect(0, high + listHigh - 1, listWidth, high + listHigh, c.palette().divider);
+        }
+        s.sideBox = {};
+        s.listBox = PanelRect{0, high, listWidth, listHigh};
         s.box = PanelRect{0, 0, across, high};
         s.pct = pct;
-        s.drawnHeight = high;
+        s.drawnHeight = high + listHigh;
         s.borderLine = 0;
         return true;
     }
-    if (!s.canvas.resize(box.width, box.height))
+    const std::uint32_t sideWidth =
+        s.page == PanelPage::Hotkeys && outputWidth > 2 * m.width ? outputWidth - m.width : 0;
+    const std::uint32_t w = m.width;
+    if (!s.canvas.resize(w + sideWidth, outputHeight))
         return false;
 
     const Row* footer = s.gameVersion.empty() ? nullptr : &s.footer;
     const std::uint32_t line = borderWidth(pct);
-    const std::uint32_t w = box.width;
-    const auto finish = [&](std::uint32_t height) {
+    const std::uint32_t height = outputHeight;
+    const auto finish = [&] {
         s.box = PanelRect{0, 0, w, height};
         if (cursor)
             s.canvas.drawCursor(static_cast<int>(cursor->x), static_cast<int>(cursor->y), scaled(12, pct));
@@ -1300,20 +1639,72 @@ bool PanelPainter::Paint(
         s.borderLine = line;
         return true;
     };
+    s.sideBox = {};
+    if (sideWidth != 0) {
+        Canvas& c = s.canvas;
+        s.quarter = std::max<std::uint32_t>(
+            std::min((sideWidth - 2 * m.pad) / kKeyboardColumns, height / 2 / kKeyboardRows), 1);
+        const std::uint32_t keyboardWidth = std::min(s.quarter * kKeyboardColumns, sideWidth);
+        s.keyboardAt = {(sideWidth - keyboardWidth) / 2, m.top + m.pad};
+        const std::uint32_t listTop = s.keyboardAt.y + s.quarter * kKeyboardRows + m.pad;
+        const std::size_t users = static_cast<std::size_t>(std::ranges::count_if(
+            s.hotkeys.users, [](const PanelKeyUser& user) { return !user.keyNames.empty(); }));
+        const std::size_t described = static_cast<std::size_t>(
+            std::ranges::count(s.hotkeys.hotkeys, true, &PanelHotkey::described));
+        const std::size_t lines = std::max<std::size_t>(described + users, 12);
+        const std::uint32_t sideHeight = std::min<std::uint32_t>(
+            height, listTop + static_cast<std::uint32_t>(std::min<std::size_t>(lines, 1000)) * m.step + m.pad);
+        s.sideBox = {w, 0, sideWidth, sideHeight};
+        c.fillRect(w, 0, w + sideWidth, sideHeight, c.palette().background);
+        c.strokeRect(w, 0, w + sideWidth, sideHeight, line, c.palette().border);
+        s.drawKeyboard(w, pct);
+        const std::uint32_t listLeft = w + s.keyboardAt.x;
+        s.drawHotkeyList(listLeft, listTop, listLeft + keyboardWidth, sideHeight - std::min(sideHeight, m.pad), pct);
+        // no cursor, so the mouse only repaints on another key
+        cursor.reset();
+    }
     if (s.page != PanelPage::Performance) {
         Canvas& c = s.canvas;
         const bool plugins = s.page == PanelPage::Plugins;
+        const bool hotkeys = s.page == PanelPage::Hotkeys;
         const bool ba2 = s.page == PanelPage::Ba2Mods;
+        const bool adding = !plugins && !hotkeys && s.addRows.has_value();
         const std::vector<PanelPlugin>& list = plugins ? s.plugins : ba2 ? s.ba2Mods : s.hudMods;
         std::vector<Row> head{tabsRow(s.page), dividerRow()};
         // The rows that scroll: one per entry, then the ADD ARCHIVE row on the BA2 Mods page.
         std::vector<Row> items;
-        for (std::size_t i = 0; i < list.size(); ++i) {
+        if (adding) {
+            Row heading = metric(ba2 ? s.addRows->empty() ? "EVERY BA2 IN DATA IS ALREADY LISTED"
+                                                          : "BA2 FILES IN DATA THAT ARE NOT LISTED"
+                    : s.addRows->empty() ? "EVERY MOD SWF IN DATA IS ALREADY LISTED"
+                                         : "SWF FILES IN DATA THAT ARE NOT LISTED",
+                "", c.palette().muted);
+            heading.isSmall = true;
+            head.push_back(std::move(heading));
+            for (std::size_t i = 0; i < s.addRows->size(); ++i) {
+                Row row = metric((*s.addRows)[i].name, (*s.addRows)[i].source, c.palette().muted);
+                row.labelColor = c.palette().text;
+                row.setting = static_cast<std::ptrdiff_t>(i);
+                items.push_back(std::move(row));
+            }
+        }
+        if (hotkeys) {
+            Row all = metric("ALL MODS", "", c.palette().muted);
+            all.labelColor = c.palette().text;
+            all.setting = 0;
+            items.push_back(std::move(all));
+            for (std::size_t i = 0; i < s.hotkeys.users.size(); ++i) {
+                Row row = modRow(s.hotkeys.users[i], i, c.palette());
+                row.setting = static_cast<std::ptrdiff_t>(i + 1);
+                items.push_back(std::move(row));
+            }
+        }
+        for (std::size_t i = 0; !adding && !hotkeys && i < list.size(); ++i) {
             Row row = pluginRow(list[i], c.palette());
             row.setting = static_cast<std::ptrdiff_t>(i);
             items.push_back(std::move(row));
         }
-        if (list.empty()) {
+        if (list.empty() && !adding && !hotkeys) {
             Row none = metric(plugins ? "NO PLUGINS IN DATA\\XSCAL\\PLUGINS"
                                 : ba2 ? "NO BA2 MODS IN DATA"
                                       : "NO MODS IN DATA\\HUDMODLOADER.INI",
@@ -1322,20 +1713,32 @@ bool PanelPainter::Paint(
             items.push_back(std::move(none));
         }
         const bool hud = s.page == PanelPage::HudMods;
-        if (ba2 || hud) {
-            Row add = s.listInput ? metric("NAME " + *s.listInput, "", c.palette().header, true)
-                                  : metric(ba2 ? "+ ADD ARCHIVE" : "+ ADD MOD", "", c.palette().muted);
+        if ((ba2 || hud) && !adding) {
+            Row add = metric(ba2 ? "+ ADD ARCHIVE" : "+ ADD MOD", "", c.palette().muted);
             add.setting = static_cast<std::ptrdiff_t>(list.size());
             items.push_back(std::move(add));
         }
         std::vector<Row> tail{dividerRow()};
         // The controls of the page, two per line: key, then what it does.
-        if ((ba2 || hud) && s.listInput) {
-            tail.push_back(keysRow("ENTER", "add", "ESC", "cancel"));
+        if (adding) {
+            tail.push_back(s.addRows->empty() ? keysRow("ESC", "back")
+                                                       : keysRow("UP/DOWN", "select", "RIGHT", "add"));
+            if (!s.addRows->empty())
+                tail.push_back(keysRow("LEFT", "back"));
+        } else if (hotkeys) {
+            if (s.waitsForKey) {
+                tail.push_back(keysRow("ESC", "keep the old key"));
+            } else if (s.pickedHotkey) {
+                tail.push_back(keysRow("UP/DOWN", "select", "RIGHT", "change key"));
+                tail.push_back(keysRow("LEFT", "back", "DEL", "mod's own key"));
+            } else {
+                tail.push_back(keysRow("UP/DOWN", "select a mod", "RIGHT", "its keys"));
+                tail.push_back(keysRow("SHIFT+PANEL KEY", "look at keys with the mouse"));
+            }
         } else {
             const bool onAdd = (ba2 || hud) && s.selectedPlugin && *s.selectedPlugin == list.size();
-            tail.push_back(keysRow("UP/DOWN", "select", "LEFT/RIGHT",
-                !onAdd ? "on/off" : ba2 ? "add archive" : "add mod"));
+            tail.push_back(keysRow("UP/DOWN", "select", onAdd ? "RIGHT" : "LEFT/RIGHT",
+                !onAdd ? "off/on" : ba2 ? "add archive" : "add mod"));
             if (ba2)
                 tail.push_back(keysRow("SHIFT+UP/DOWN", "move", "DEL", "remove"));
             else if (hud)
@@ -1343,7 +1746,9 @@ bool PanelPainter::Paint(
         }
         // HUD mods are loaded and unloaded in the running HUD (hud_mod_reload.cpp),
         // archives in the game's file indexes (ba2_mod_switch.cpp).
-        const std::string applies = plugins ? "CHANGES APPLY AT THE NEXT START"
+        const std::string applies = hotkeys && !s.hotkeyStatus.empty() ? s.hotkeyStatus
+            : hotkeys ? "DETECTED: DOESN'T SAY WHAT ITS KEYS DO"
+            : plugins ? "CHANGES APPLY AT THE NEXT START"
             : ba2 && !s.ba2Status.empty()   ? s.ba2Status
             : hud && !s.hudStatus.empty()   ? s.hudStatus
                                             : "CHANGES APPLY NOW";
@@ -1366,10 +1771,7 @@ bool PanelPainter::Paint(
             fixed += rowStep(m, row);
         if (footer != nullptr)
             fixed += m.divider + rowStep(m, *footer);
-        // At most kMostListRows rows, so a long list does not make the panel taller than the
-        // screen before it scrolls.
-        const std::uint32_t room =
-            std::min(box.height > fixed ? box.height - fixed : 0, kMostListRows * m.step + 2 * m.smallStep);
+        const std::uint32_t room = height > fixed ? height - fixed : 0;
         std::size_t first = 0;
         std::size_t shown = items.size();
         std::uint32_t itemsHeight = 0;
@@ -1404,31 +1806,30 @@ bool PanelPainter::Paint(
             rows.push_back(std::move(items[i]));
         if (scrolls)
             more(items.size() - first - shown, "BELOW");
+        const std::size_t tailStart = rows.size();
         for (Row& row : tail)
             rows.push_back(std::move(row));
 
         std::vector<std::uint32_t> tops;
         std::uint32_t y = m.top;
-        for (const Row& row : rows) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i == tailStart && !scrolls)
+                y += room - itemsHeight;
             tops.push_back(y);
-            y += rowStep(m, row);
+            y += rowStep(m, rows[i]);
         }
         std::uint32_t footerTop = 0;
         if (footer != nullptr) {
             y += m.divider;
             footerTop = y;
-            y += rowStep(m, *footer);
         }
-        y += m.bottom;
-
-        const std::uint32_t height = std::min(y, box.height);
         drawFrame(c, w, height, line);
         // The tab row is always the first row.
         rows[0].marked = s.tabsSelected;
         drawRows(c, rows, tops, s.selectedPlugin, w, pct);
         if (footer != nullptr)
             drawFooter(c, *footer, footerTop, w, pct, line);
-        return finish(height);
+        return finish();
     }
     // The option rows follow the frame numbers in the first section.
     std::vector<Row> frameRows{tabsRow(PanelPage::Performance), dividerRow()};
@@ -1444,26 +1845,26 @@ bool PanelPainter::Paint(
                 heading.isSmall = true;
                 frameRows.push_back(std::move(heading));
             }
-            Row row = metric(setting.label, setting.value, s.canvas.palette().text);
+            Row row = metric(setting.label, setting.value,
+                setting.value == "< OFF >" ? s.canvas.palette().muted : kValueGold);
             row.setting = static_cast<std::ptrdiff_t>(i);
             frameRows.push_back(std::move(row));
         }
     }
+    frameRows.insert(frameRows.end(), s.timingRows.begin(), s.timingRows.end());
     // The bars are hit-tested in the layout the cursor sees, which includes the
     // description row of the part already hovered.
     BarHit hit{};
     const bool hasHit = cursor &&
-        findBarHit(placesFor(Layout{frameRows, s.shownBelow, footer}, pct),
+        findBarHit(placesFor(Layout{frameRows, s.shownBelow, footer}, pct, height),
             s.shownBelow, pct, *cursor, hit);
     s.shownBelow = withHover(s.below, hasHit ? &hit : nullptr);
 
     Canvas& c = s.canvas;
-    const Places places = placesFor(Layout{frameRows, s.shownBelow, footer}, pct);
-    const std::uint32_t height = std::min(places.height, box.height);
+    const Places places = placesFor(Layout{frameRows, s.shownBelow, footer}, pct, height);
     drawFrame(c, w, height, line);
-    // A line in the middle of the space between two groups.
     for (std::size_t i = 1; i < kSectionCount; ++i) {
-        const std::uint32_t at = (places.sections[i - 1].bottom + places.sections[i].top) / 2;
+        const std::uint32_t at = places.sections[i].top - sectionGap(pct) / 2;
         c.fillRect(m.pad, at, w - m.pad, at + line, c.palette().divider);
     }
 
@@ -1531,7 +1932,15 @@ bool PanelPainter::Paint(
     drawRows(c, s.shownBelow, places.below, std::nullopt, w, pct);
     if (footer != nullptr)
         drawFooter(c, *footer, places.footer, w, pct, line);
-    return finish(height);
+    return finish();
+}
+
+PanelRect PanelPainter::ListBox() const noexcept {
+    return state_->compact ? state_->listBox : PanelRect{};
+}
+
+PanelRect PanelPainter::SideBox() const noexcept {
+    return state_->sideBox;
 }
 
 PanelRect PanelPainter::Box() const noexcept {
@@ -1550,6 +1959,63 @@ std::uint32_t PanelPainter::DrawnHeight() const noexcept {
     return state_->drawnHeight;
 }
 
+namespace {
+
+void packRow(DXGI_FORMAT format, const std::uint8_t* from, std::uint8_t* to, std::size_t count) noexcept {
+    static const std::array<std::uint16_t, 256> halves = [] {
+        std::array<std::uint16_t, 256> values{};
+        for (std::size_t i = 0; i < values.size(); ++i)
+            values[i] = toHalf(linearLight(static_cast<std::uint8_t>(i)));
+        return values;
+    }();
+    switch (format) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        for (std::size_t x = 0; x < count; ++x) {
+            std::uint32_t pixel;
+            std::memcpy(&pixel, from + x * 4, 4);
+            pixel |= 0xFF000000u;
+            std::memcpy(to + x * 4, &pixel, 4);
+        }
+        break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        for (std::size_t x = 0; x < count; ++x) {
+            std::uint32_t pixel;
+            std::memcpy(&pixel, from + x * 4, 4);
+            pixel = 0xFF000000u | (pixel & 0xFF00u) | (pixel >> 16 & 0xFFu) | (pixel & 0xFFu) << 16;
+            std::memcpy(to + x * 4, &pixel, 4);
+        }
+        break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+        for (std::size_t x = 0; x < count; ++x, from += 4) {
+            const std::uint32_t pixel = ten(from[2]) | ten(from[1]) << 10 | ten(from[0]) << 20 | 3u << 30;
+            std::memcpy(to + x * 4, &pixel, 4);
+        }
+        break;
+    default:
+        for (std::size_t x = 0; x < count; ++x, from += 4) {
+            const std::uint16_t values[4] = {halves[from[2]], halves[from[1]], halves[from[0]], 0x3C00};
+            std::memcpy(to + x * 8, values, 8);
+        }
+        break;
+    }
+}
+
+void clearAlpha(DXGI_FORMAT format, std::uint8_t* pixels, std::size_t count) noexcept {
+    const std::size_t each = PackedPixelBytes(format);
+    for (std::size_t x = 0; x < count; ++x, pixels += each) {
+        if (format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+            pixels[6] = pixels[7] = 0;
+        else if (format == DXGI_FORMAT_R10G10B10A2_UNORM)
+            pixels[3] &= 0x3F;
+        else
+            pixels[3] = 0;
+    }
+}
+
+}  // namespace
+
 bool PanelPainter::Pack(
     DXGI_FORMAT format, std::span<std::uint8_t> out, std::size_t pitch) const noexcept {
     State& s = *state_;
@@ -1559,52 +2025,46 @@ bool PanelPainter::Pack(
     if (each == 0 || h == 0 || pitch < w * each || out.size() < pitch * (h - 1) + w * each)
         return false;
 
-    std::array<std::uint16_t, 256> halves{};
-    if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-        for (std::size_t i = 0; i < halves.size(); ++i)
-            halves[i] = toHalf(linearLight(static_cast<std::uint8_t>(i)));
-    }
     // Border pixels get alpha 0 so PanelBlend can draw them see-through. The
     // border has the text's colour, so it is found by place, not by colour.
     const std::size_t line = s.borderLine;
-    const std::uint8_t* source = s.canvas.pixels();
+    const PanelRect side = s.sideBox;
+    const std::size_t panelEnd = side.width != 0 ? side.x : w;
+    const std::uint8_t* const source = s.canvas.pixels();
+    const std::uint8_t* previous = nullptr;
+    std::size_t previousEnd = 0;
     for (std::size_t y = 0; y < h; ++y) {
-        const std::uint8_t* from = source + y * w * 4;
-        std::uint8_t* to = out.data() + y * pitch;
-        for (std::size_t x = 0; x < w; ++x, from += 4, to += each) {
-            const std::uint8_t b = from[0];
-            const std::uint8_t g = from[1];
-            const std::uint8_t r = from[2];
-            const bool isBorder = x < line || x + line >= w || y < line || y + line >= h;
-            const std::uint8_t alpha = isBorder ? 0 : 0xFF;
-            switch (format) {
-            case DXGI_FORMAT_B8G8R8A8_UNORM:
-            case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-                to[0] = b;
-                to[1] = g;
-                to[2] = r;
-                to[3] = alpha;
-                break;
-            case DXGI_FORMAT_R8G8B8A8_UNORM:
-            case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-                to[0] = r;
-                to[1] = g;
-                to[2] = b;
-                to[3] = alpha;
-                break;
-            case DXGI_FORMAT_R10G10B10A2_UNORM: {
-                const std::uint32_t word = ten(r) | ten(g) << 10 | ten(b) << 20 | (isBorder ? 0u : 3u) << 30;
-                std::memcpy(to, &word, 4);
-                break;
-            }
-            default: {
-                const std::uint16_t values[4] = {halves[r], halves[g], halves[b],
-                    static_cast<std::uint16_t>(isBorder ? 0 : 0x3C00)};
-                std::memcpy(to, values, 8);
-                break;
-            }
-            }
+        const std::uint8_t* const from = source + y * w * 4;
+        std::uint8_t* const to = out.data() + y * pitch;
+        const bool hasSide = side.width != 0 && y < side.height;
+        const std::size_t end = hasSide ? w : panelEnd;
+        const bool isPanelEdge = y < line || y + line >= h;
+        const bool isSideEdge = hasSide && (y < line || y + line >= side.height);
+        const bool isEdge = isPanelEdge || isSideEdge;
+        // most rows repeat the one above, comparing is much faster
+        if (!isEdge && previous != nullptr && previousEnd == end && std::memcmp(from, previous, end * 4) == 0) {
+            std::memcpy(to, to - pitch, end * each);
+            previous = from;
+            continue;
         }
+        packRow(format, from, to, end);
+        const auto clear = [&](std::size_t begin, std::size_t stop) {
+            clearAlpha(format, to + begin * each, stop - begin);
+        };
+        if (isPanelEdge) {
+            clear(0, panelEnd);
+        } else {
+            clear(0, std::min(line, panelEnd));
+            clear(panelEnd - std::min(line, panelEnd), panelEnd);
+        }
+        if (isSideEdge) {
+            clear(side.x, w);
+        } else if (hasSide) {
+            clear(side.x, side.x + line);
+            clear(w - line, w);
+        }
+        previous = isEdge ? nullptr : from;
+        previousEnd = end;
     }
     return true;
 }
@@ -1613,13 +2073,8 @@ PanelPoint PanelPainter::Place(
     std::uint32_t outputWidth, std::uint32_t outputHeight, bool right) const noexcept {
     const State& s = *state_;
     const std::uint32_t pct = uiScale(outputHeight);
-    const std::uint32_t margin = scaled(10, layoutScale(pct));
-    const std::uint32_t w = s.canvas.width() != 0 ? s.canvas.width() : boxSizeFor(pct).width;
-    const std::uint32_t h = s.drawnHeight;
-    const std::uint32_t room = outputWidth > w ? outputWidth - w : 0;
-    const std::uint32_t x = right ? (room > margin ? room - margin : 0) : std::min(margin, room);
-    const std::uint32_t y = std::min(margin, outputHeight > h ? outputHeight - h : 0);
-    return PanelPoint{x, y};
+    const std::uint32_t w = s.box.width != 0 ? s.box.width : measuresFor(pct).width;
+    return PanelPoint{right && outputWidth > w ? outputWidth - w : 0, 0};
 }
 
 std::uint32_t PackedPixelBytes(DXGI_FORMAT format) noexcept {

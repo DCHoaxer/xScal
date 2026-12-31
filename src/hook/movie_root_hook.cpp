@@ -1,10 +1,13 @@
 #include "hook/movie_root_hook.hpp"
 
 #include "api/scaleform_callbacks.hpp"
+#include "api/events.hpp"
 #include "api/game_objects.hpp"
 #include "api/mod_storage.hpp"
 #include "api/scaleform_movie_interface.hpp"
 #include "hook/movie_root_router.hpp"
+#include "modules/core/call_timing.hpp"
+#include "modules/core/music_player.hpp"
 #include "platform/diagnostics.hpp"
 #include "scaleform/native_handler.hpp"
 #include "scaleform/scaleform_layout.hpp"
@@ -195,6 +198,7 @@ VtableHookStatus MovieRootHookController::Install(
                 reinterpret_cast<void*>(advanceHook_.Original())),
             std::memory_order_release);
         movieapi::SetAdvanceAvailable(true);
+        events::SetAvailable(true);
     } else {
         DiagnosticLogFormat(
             "xScal MovieRoot AdvanceFrame hook: %s",
@@ -227,6 +231,7 @@ VtableHookStatus MovieRootHookController::Restore() noexcept {
     }
     if (advanceHook_.IsActive()) {
         movieapi::SetAdvanceAvailable(false);
+        events::SetAvailable(false);
         (void)advanceHook_.Restore();
     }
     if (destroyHook_.IsActive()) {
@@ -249,6 +254,11 @@ VtableHookStatus MovieRootHookController::Restore() noexcept {
 
 bool MovieRootHookController::IsActive() const noexcept {
     return vtableHook_.IsActive();
+}
+
+bool AttachCallTo(void* movieRoot, ScaleformValue& object) noexcept {
+    const auto routeState = activeRouteState.load(std::memory_order_acquire);
+    return routeState != nullptr && routeState->AttachCallTo(movieRoot, object);
 }
 
 bool __fastcall HookedMovieRootGetVariable(
@@ -291,8 +301,17 @@ void __fastcall HookedMovieRootAdvanceFrame(
         std::this_thread::yield();
         original = installedOriginalAdvanceFrame.load(std::memory_order_acquire);
     }
-    original(movieRoot, nextFrame);
-    movieapi::AdvanceMovie(movieRoot);
+    {
+        // events run mod code in the movie, so they count for its time
+        const timing::CallTimer timer{timing::FindMovie(movieRoot)};
+        original(movieRoot, nextFrame);
+        movieapi::AdvanceMovie(movieRoot);
+        events::AdvanceMovie(movieRoot);
+    }
+    if (timing::IsMovieUnnamed(movieRoot)) {
+        timing::NameMovie(movieRoot, movieapi::LoadedFileName(movieRoot));
+    }
+    modules::UpdateMusic();
 }
 
 void* __fastcall HookedMovieRootDestroy(
@@ -305,7 +324,10 @@ void* __fastcall HookedMovieRootDestroy(
     }
     movieapi::ReleaseMovie(movieRoot);
     movieapi::ForgetMovie(movieRoot);
+    events::ForgetMovie(movieRoot);
+    timing::ForgetMovie(movieRoot);
     ReleaseGameObjects(movieRoot);
+    EndMovieTextInput(movieRoot);
     if (const auto routeState =
             activeRouteState.load(std::memory_order_acquire)) {
         routeState->ForgetMovieRoot(movieRoot);
@@ -324,6 +346,7 @@ bool __fastcall HookedMovieRootInvoke(
         std::this_thread::yield();
         original = installedOriginalInvoke.load(std::memory_order_acquire);
     }
+    const timing::CallTimer timer{timing::FindMovie(movieRoot)};
     if (!movieapi::AllowInvoke(movieRoot, methodPath, arguments, argumentCount)) {
         return false;
     }

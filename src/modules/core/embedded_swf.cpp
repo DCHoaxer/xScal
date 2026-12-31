@@ -8,25 +8,10 @@ namespace sf::modules {
 namespace {
 
 bool WriteSwfBytesAsInts(const xscal::Value& bytes, std::span<const unsigned char> swf) {
-    if (!bytes.set("endian", static_cast<const char*>("bigEndian"))) {
+    if (!AppendBytes(bytes, swf)) {
         return false;
     }
     const std::size_t size = swf.size();
-    std::size_t offset = 0;
-    for (; offset + 4 <= size; offset += 4) {
-        const std::uint32_t word = (static_cast<std::uint32_t>(swf[offset]) << 24) |
-            (static_cast<std::uint32_t>(swf[offset + 1]) << 16) |
-            (static_cast<std::uint32_t>(swf[offset + 2]) << 8) |
-            static_cast<std::uint32_t>(swf[offset + 3]);
-        if (!bytes.call("writeInt", static_cast<std::int32_t>(word)).valid()) {
-            return false;
-        }
-    }
-    for (; offset < size; ++offset) {
-        if (!bytes.call("writeByte", static_cast<int>(swf[offset])).valid()) {
-            return false;
-        }
-    }
     std::uint32_t length = 0;
     std::uint32_t firstByte = 0;
     if (!bytes.set("position", 0) ||
@@ -58,6 +43,29 @@ bool WriteSwfBytes(const xscal::Value& bytes, std::span<const unsigned char> swf
 }
 
 }  // namespace
+
+bool AppendBytes(const xscal::Value& bytes, std::span<const unsigned char> data) {
+    if (!bytes.set("endian", static_cast<const char*>("bigEndian"))) {
+        return false;
+    }
+    const std::size_t size = data.size();
+    std::size_t offset = 0;
+    for (; offset + 4 <= size; offset += 4) {
+        const std::uint32_t word = (static_cast<std::uint32_t>(data[offset]) << 24) |
+            (static_cast<std::uint32_t>(data[offset + 1]) << 16) |
+            (static_cast<std::uint32_t>(data[offset + 2]) << 8) |
+            static_cast<std::uint32_t>(data[offset + 3]);
+        if (!bytes.call("writeInt", static_cast<std::int32_t>(word)).valid()) {
+            return false;
+        }
+    }
+    for (; offset < size; ++offset) {
+        if (!bytes.call("writeByte", static_cast<int>(data[offset])).valid()) {
+            return false;
+        }
+    }
+    return true;
+}
 
 bool StartEmbeddedSwfLoad(
     xscal::Movie& movie,

@@ -139,6 +139,8 @@ struct ScaleformCall final {
     // already decoded here, same indexes (0 is the call name), and arguments
     // stays null.
     const XScalScaleformValue* values{};
+    // The movie for VisitMovieRoot. movie is not a MovieRoot.
+    void* movieRoot{};
 };
 
 // The native FunctionHandler reads its parameter pointer from
@@ -153,6 +155,8 @@ struct FunctionParams final {
     void* argumentFrame{};
     const std::byte* arguments{};
     std::uint32_t argumentCount{};
+    // The MovieRoot the function was created in. movie above is another object.
+    void* userData{};
 };
 
 static_assert(offsetof(FunctionParams, result) == 0x00);
@@ -161,16 +165,25 @@ static_assert(offsetof(FunctionParams, thisObject) == 0x10);
 static_assert(offsetof(FunctionParams, argumentFrame) == 0x18);
 static_assert(offsetof(FunctionParams, arguments) == 0x20);
 static_assert(offsetof(FunctionParams, argumentCount) == 0x28);
-static_assert(sizeof(FunctionParams) == 0x30);
+static_assert(offsetof(FunctionParams, userData) == layout::kFunctionParamsUserDataOffset);
 
 class NativeFunctionHandler final {
 public:
-    NativeFunctionHandler() noexcept;
+    enum class Kind {
+        Call,
+        // __SFCodeObj.callAsObject, see ScaleformCallbackRouter::DispatchAsObject.
+        CallAsObject,
+    };
+
+    explicit NativeFunctionHandler(Kind kind = Kind::Call) noexcept;
+
+    [[nodiscard]] void* AsScaleformHandler() noexcept { return this; }
 
 private:
     using HandlerVtableEntry = void(__fastcall*)();
 
     [[nodiscard]] static void* __fastcall Identity(void* handler) noexcept;
+    template <Kind kKind>
     static void __fastcall Invoke(void* handler, const FunctionParams* params) noexcept;
 
     const HandlerVtableEntry* vtable_;
@@ -180,6 +193,9 @@ private:
     std::uint32_t referenceCountPadding_;
 
 };
+
+// The handler of callAsObject. Movies hold it until the game exits.
+[[nodiscard]] NativeFunctionHandler& CallAsObjectHandler() noexcept;
 
 // NativeFunctionHandler cannot store a router pointer because the
 // GFx object is exactly 0x10 bytes. The active MovieRoot hook publishes the one

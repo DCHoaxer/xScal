@@ -2,10 +2,12 @@
 
 #include "common/crc32_table.hpp"
 #include <Windows.h>
+#include <libdeflate.h>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 
 namespace sf::modules::ba2 {
 namespace {
@@ -367,6 +369,50 @@ bool ReadArchiveFileNames(const std::wstring& path, std::uint64_t nameTableOffse
         return read;
     } catch (...) {
         names.clear();
+        return false;
+    }
+}
+
+bool ReadArchiveFile(const std::wstring& path, const ArchiveTable& table, std::size_t index,
+    std::size_t maximumSize, std::string& contents) noexcept {
+    try {
+        contents.clear();
+        if (table.format != ArchiveFormat::General || index >= table.keys.size())
+            return false;
+        const std::uint8_t* const record = table.record(index);
+        const std::uint64_t offset = ReadLe64(record + 16);
+        const std::size_t packedSize = ReadLe32(record + 24);
+        const std::size_t size = ReadLe32(record + 28);
+        // packedSize is 0 when it's stored unpacked
+        const std::size_t storedSize = packedSize != 0 ? packedSize : size;
+        if (size > maximumSize || storedSize > maximumSize)
+            return false;
+        const HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
+            FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+        const std::unique_ptr<void, decltype(&::CloseHandle)> closeFile{file, &::CloseHandle};
+        std::string stored(storedSize, '\0');
+        LARGE_INTEGER position{};
+        position.QuadPart = static_cast<LONGLONG>(offset);
+        DWORD got = 0;
+        if (!::SetFilePointerEx(file, position, nullptr, FILE_BEGIN) ||
+            !::ReadFile(file, stored.data(), static_cast<DWORD>(storedSize), &got, nullptr) || got != storedSize)
+            return false;
+        if (packedSize == 0) {
+            contents = std::move(stored);
+            return true;
+        }
+        const std::unique_ptr<libdeflate_decompressor, decltype(&::libdeflate_free_decompressor)> decompressor{
+            ::libdeflate_alloc_decompressor(), &::libdeflate_free_decompressor};
+        std::string unpacked(size, '\0');
+        if (!decompressor || ::libdeflate_zlib_decompress(decompressor.get(), stored.data(), stored.size(),
+                unpacked.data(), unpacked.size(), nullptr) != LIBDEFLATE_SUCCESS)
+            return false;
+        contents = std::move(unpacked);
+        return true;
+    } catch (...) {
+        contents.clear();
         return false;
     }
 }

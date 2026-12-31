@@ -28,7 +28,6 @@ struct NativeCallIdentity final {
 struct NativeBridgeAttachmentState final {
     NativeCallIdentity call{};
     bool membersReady{};
-    bool chatReady{};
 
     [[nodiscard]] constexpr bool operator==(
         const NativeBridgeAttachmentState&) const noexcept = default;
@@ -90,9 +89,6 @@ public:
     [[nodiscard]] BridgeAttachmentResult AttachResolved(
         void* movieRoot,
         ScaleformValue& bridge) noexcept;
-    [[nodiscard]] bool AttachChatInterface(
-        void* movieRoot,
-        ScaleformValue& codeObject) noexcept;
     [[nodiscard]] bool IsAuthoritativeCall(
         void* movieRoot,
         const ScaleformValue& call) noexcept;

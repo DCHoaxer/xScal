@@ -2,6 +2,7 @@
 
 #include "config/target_profile.hpp"
 #include "datamanager/active_effect_snapshot.hpp"
+#include "datamanager/change_counter.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -48,7 +49,11 @@ public:
     [[nodiscard]] bool IsActive() const noexcept;
 
     [[nodiscard]] StatsEffectsRequestStatus Request(
-        std::shared_ptr<const std::string>& json) noexcept;
+        std::shared_ptr<const std::string>& json,
+        bool needsFresh = false) noexcept;
+
+    // Goes up when an effect is added or removed. 0 when the effects can't be read.
+    [[nodiscard]] std::uint32_t FindChangeNumber() noexcept;
 
 private:
     platform::VirtualQueryFn virtualQuery_{};
@@ -60,6 +65,7 @@ private:
     std::atomic<std::shared_ptr<const CachedStatsSnapshot>> snapshot_;
     ResolvedNativeActiveEffectRuntime runtime_{};
     bool installed_{};
+    ChangeCounter changes_;
 };
 
 }

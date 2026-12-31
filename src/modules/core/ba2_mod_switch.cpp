@@ -1244,6 +1244,36 @@ std::vector<Ba2ModRow> ListBa2Mods() {
     return rows;
 }
 
+std::vector<std::string> ListUnlistedArchives() {
+    std::vector<std::string> names = ListDataArchives();
+    const std::scoped_lock lock(listMutex);
+    LoadModListIfMissing();
+    std::erase_if(names, [](const std::string& name) {
+        return ba2::IsGameArchive(name) || ContainsEntry(modList.entries, name) ||
+            ContainsName(modList.otherLists, name);
+    });
+    return names;
+}
+
+std::vector<std::wstring> ListLoadedModArchives() {
+    const std::scoped_lock lock(listMutex);
+    ModList read;
+    if (!modList.loaded)
+        LoadModList(read);
+    const ModList& list = modList.loaded ? modList : read;
+    const std::wstring folder = DataFolder();
+    std::vector<std::wstring> files;
+    for (const std::string& name : list.otherLists) {
+        if (!ba2::IsGameArchive(name))
+            files.push_back(folder + Widen(name));
+    }
+    for (const ModEntry& entry : list.entries) {
+        if (entry.enabled && !entry.gameArchive)
+            files.push_back(folder + Widen(entry.name));
+    }
+    return files;
+}
+
 std::string Ba2ModStatus(bool& failed) {
     failed = false;
     std::string error;

@@ -37,6 +37,8 @@ public:
         MovieRootVisitor visitor,
         void* userData) noexcept;
 
+    [[nodiscard]] bool AttachCallTo(void* movieRoot, ScaleformValue& object) noexcept;
+
     // Called by the MovieRoot destructor hook before the original destructor.
     void ForgetMovieRoot(void* movieRoot) noexcept;
 
@@ -60,7 +62,6 @@ namespace routing {
 [[nodiscard]] bool IsDirectCallAlias(std::string_view path) noexcept;
 [[nodiscard]] bool IsModStorageAlias(std::string_view path) noexcept;
 [[nodiscard]] bool IsProtoSyncAlias(std::string_view path) noexcept;
-[[nodiscard]] bool IsChatInterfaceAlias(std::string_view path) noexcept;
 [[nodiscard]] bool ShouldAttachRootBridge(std::string_view path) noexcept;
 
 }

@@ -81,7 +81,12 @@ bool GamepadSuppressionState::UnsuppressAnalog(
 bool GamepadSuppressionState::IsAnalogSuppressed(
     std::uint32_t userIndex) const noexcept {
     return userIndex < analogSuppressed_.size() &&
-        analogSuppressed_[userIndex].load(std::memory_order_acquire);
+        (allHidden_.load(std::memory_order_acquire) ||
+         analogSuppressed_[userIndex].load(std::memory_order_acquire));
+}
+
+void GamepadSuppressionState::SetAllHidden(bool hidden) noexcept {
+    allHidden_.store(hidden, std::memory_order_release);
 }
 
 void GamepadSuppressionState::Clear() noexcept {
@@ -119,7 +124,7 @@ void GamepadSuppressionState::Filter(
     const auto suppressed = TakeHiddenButtons(userIndex, rawButtons);
     state.Gamepad.wButtons = static_cast<WORD>(
         rawButtons & static_cast<std::uint16_t>(~suppressed));
-    if (analogSuppressed_[userIndex].load(std::memory_order_acquire)) {
+    if (IsAnalogSuppressed(userIndex)) {
         state.Gamepad.bLeftTrigger = 0;
         state.Gamepad.bRightTrigger = 0;
         state.Gamepad.sThumbLX = 0;
@@ -134,6 +139,12 @@ std::uint16_t GamepadSuppressionState::TakeHiddenButtons(
     std::uint16_t rawButtons) noexcept {
     if (userIndex >= masks_.size()) {
         return 0;
+    }
+    if (allHidden_.load(std::memory_order_acquire)) {
+        UpdateMask(masks_[userIndex], [rawButtons](std::uint32_t current) {
+            return Pack(Active(current), rawButtons);
+        });
+        return rawButtons;
     }
     // Held release bits are consumed by this report. Buttons that are active
     // or still held from a release request are hidden.

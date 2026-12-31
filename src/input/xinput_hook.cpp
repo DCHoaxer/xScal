@@ -133,6 +133,9 @@ std::atomic<XInputSetStateFn> activeXInputSetState;
 std::atomic<XInputGetStateFn> xinput14GetState;
 std::atomic<XInputGetCapabilitiesFn> xinput14GetCapabilities;
 std::atomic<XInputSetStateFn> xinput14SetState;
+// One each, because a device can answer one of the two calls and not the other.
+EmptyIndexTimer xinput14StateTimer;
+EmptyIndexTimer xinput14CapabilitiesTimer;
 std::atomic<bool> activeFilterInstalled;
 std::mutex activeFilterLifecycleMutex;
 std::atomic<ForwardedGamepadQuery> activeForwardedGamepadQuery;
@@ -982,6 +985,10 @@ bool UnsuppressGamepadAnalogForGame(std::uint32_t userIndex) noexcept {
         activeSuppression.UnsuppressAnalog(userIndex);
 }
 
+void HideGamepadsFromGame(bool hidden) noexcept {
+    activeSuppression.SetAllHidden(hidden);
+}
+
 bool ClearGamepadSuppressionsForGame() noexcept {
     if (!activeFilterInstalled.load(std::memory_order_acquire)) {
         return false;
@@ -1002,8 +1009,15 @@ DWORD WINAPI HookedXInputGetState(
     DWORD status = original(userIndex, state);
     const auto fromXInput14 =
         xinput14GetState.load(std::memory_order_acquire);
+    // if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
+    //     status = fromXInput14(userIndex, state);
+    // }
     if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
-        status = fromXInput14(userIndex, state);
+        const ULONGLONG now = ::GetTickCount64();
+        if (xinput14StateTimer.IsDue(userIndex, now)) {
+            status = fromXInput14(userIndex, state);
+            xinput14StateTimer.Record(userIndex, status == ERROR_SUCCESS, now);
+        }
     }
     RecordGameXInputResult(userIndex, status);
     if (status != ERROR_SUCCESS && state != nullptr &&
@@ -1032,8 +1046,15 @@ DWORD WINAPI HookedXInputGetCapabilities(
     DWORD status = original(userIndex, flags, capabilities);
     const auto fromXInput14 =
         xinput14GetCapabilities.load(std::memory_order_acquire);
+    // if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
+    //     status = fromXInput14(userIndex, flags, capabilities);
+    // }
     if (status != ERROR_SUCCESS && fromXInput14 != nullptr) {
-        status = fromXInput14(userIndex, flags, capabilities);
+        const ULONGLONG now = ::GetTickCount64();
+        if (xinput14CapabilitiesTimer.IsDue(userIndex, now)) {
+            status = fromXInput14(userIndex, flags, capabilities);
+            xinput14CapabilitiesTimer.Record(userIndex, status == ERROR_SUCCESS, now);
+        }
     }
     RecordGameXInputResult(userIndex, status);
     XINPUT_GAMEPAD gamepad{};

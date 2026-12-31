@@ -71,6 +71,8 @@ bool __fastcall HookedMovieRootInvoke(
     const char* path,
     unsigned int callerR9Scratch = 0U) noexcept;
 
+[[nodiscard]] bool AttachCallTo(void* movieRoot, ScaleformValue& object) noexcept;
+
 // Visits one MovieRoot after checking its vtable. Returns the visitor result,
 // or false when no route is active or the movie root is not valid.
 [[nodiscard]] bool VisitMovieRoot(

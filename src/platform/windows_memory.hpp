@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace sf::platform {
 

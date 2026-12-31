@@ -1,12 +1,14 @@
 # xScal  
 
 xScal enchances the game's Scaleform capabilities. 
-Proof of concept. 
+ 
 
 ## Network access
 
-xScal connects to the internet for two features, described below. Both can be
-turned off in `xscal.ini`. xScal does not send telemetry or usage statistics,
+xScal connects to the internet for two things: the update check described
+below, which can be turned off in `xscal.ini`, and a report when it finds a
+plugin doing something disallowed (see [Disallowed plugins](#disallowed-plugins)). The report cannot be turned off.
+xScal does not send telemetry or usage statistics,
 does not download or run code, and does not read or change the game's own
 network traffic.
 
@@ -61,50 +63,29 @@ Code: `DownloadAddressLibrary` and `Library::Parse` in
 `OfferAddressLibraryDownload` and `RunBackgroundJob` in
 [`src/runtime/runtime.cpp`](src/runtime/runtime.cpp).
 
-### Chat relay for Fallout Chat Mod
-
-**Purpose.** xScal provides the native connection for Fallout Chat Mod's
-in-game chat. Chat messages travel between players through a relay server, so
-the feature cannot work without a connection.
-
-**When it connects.** Only after Fallout Chat Mod's interface asks xScal to
-connect. Without Fallout Chat Mod, xScal opens no chat connection. Once
-connected, it reconnects after a dropped connection, waiting 250 ms at first
-and up to 5 seconds between tries, until Fallout Chat Mod disconnects or the
-game exits.
-
-**What it sends.** Over a TLS WebSocket to `wss://falloutchatmod.com/relay`:
-the display name and client version that Fallout Chat Mod provides, the
-session token issued by the relay, and the messages, reports, and moderation
-actions the player sends. Nothing else is sent.
-
-**What it stores.** The session token, in `Data\XSCAL\chat-auth.bin`,
-encrypted with Windows DPAPI for the current Windows user. Logging out deletes
-the file.
-
-**Turning it off.** Set `enabled=false` in the `[Chat]` section.
-`relayEndpoint` changes the server; only `wss://` addresses are accepted.
-
-Code: [`src/chat/`](src/chat/), with the connection in
-[`src/chat/relay_connection.cpp`](src/chat/relay_connection.cpp) and the
-exact messages in [`src/chat/relay_protocol.cpp`](src/chat/relay_protocol.cpp).
-
 ## Performance panel
 
 `~` shows a panel with FPS, frame time, CPU use, RAM, VRAM and their graphs.
 `Shift+~` lets the mouse point at parts of the bars to see their names and
-sizes. With `Framegen.Pack2` installed, the panel also lists the Frame
+sizes. While the panel is open the game gets no keyboard, mouse or controller
+input; Alt+F4 still works. Esc closes the panel. With `Framegen.Pack2` installed, the panel also lists the Frame
 Generation options: Up and Down select one, Left and Right change it.
 The FPS OVERLAY row on the same tab turns on a thin one-line strip with FPS,
-frame time, CPU, GPU time, VRAM and RAM that stays on screen while the panel
-is closed.
+frame time, CPU, GPU load and time, VRAM and RAM that stays on screen while the
+panel is closed. VRAM shows what the game uses and the most Windows or Proton
+lets it use. GPU load comes from the NVIDIA driver; with other cards
+only the GPU time is shown. TIMES IN OVERLAY adds a list
+under it with the time per frame now, over the last 5 seconds and
+at worst since the last loading screen, of the HUD (`HUDMenu.swf` with
+its HUD mods), of the busiest other menu, of all plugins and of the five slowest
+plugins by name, and writes these times to `xscal.log` once a minute.
 The BA2 MODS tab lists the mod archives of `sResourceArchive2List` in load
 order, then the ones turned off from the panel, then other `.ba2` files in
-`Data` that no INI lists. Left and Right turn the selected archive on or off;
-Shift+Up and Shift+Down move it in the load order. Left or Right on the
-last row, + ADD ARCHIVE, opens a text field: type an archive name and press
-Enter to add it to the end of the load order (".ba2" is added when missing),
-or Esc to cancel. Delete takes the selected archive out of the list; it stays
+`Data` that no INI lists. Right turns the selected archive on and Left turns it off;
+Shift+Up and Shift+Down move it in the load order. Right on the
+last row, + ADD ARCHIVE, shows the `.ba2` files in `Data` that are not in the
+list: select one and press Right to add it to the end of the load
+order, turned on, or Left to go back. Delete takes the selected archive out of the list; it stays
 out even when its file is in `Data`, until it is added again. Archives that are on are
 numbered in load order, and names are shown as written in the INI. Each change is written to
 `Fallout76Custom.ini` (`Project76Custom.ini` on Game Pass) at once (the first
@@ -115,6 +96,11 @@ later archives win again. Files the game has already loaded change only when
 it loads them again, for example after a world change. An archive turned off
 stays open until the game exits, and the game has at most 256 archive slots
 for each archive type.
+The HUD MODS tab lists the mods of `Data\hudmodloader.ini`. Right on the last
+row, + ADD MOD, shows the `.swf` files in mod archives and `Data\Interface` that
+are not in the list, with the archive each is in: Right adds the selected one,
+Left goes back. Menu files of plugins are
+shown too.
 Settings are in the `[PerfPanel]` section of `xscal.ini`.
 
 ## Saving files
@@ -128,12 +114,22 @@ the link is replaced there. Set `overwriteInPlace=true` in the `[Files]`
 section of `xscal.ini` to write into the file itself instead. The link is
 then kept, but a save that fails part-way leaves the file incomplete.
 
+## Disallowed plugins
+
+Plugins may not start programs, change other programs, or fake keyboard and
+mouse input. xScal does not load such a plugin and tells you its name.
+
+xScal may send a report to its developer when a plugin does something plugins may
+not do. It holds the xScal and game versions, the plugin's name, ID, developer ID
+and file hash, the reason and technical details about the plugin. It has no
+account, character or PC name. For a plugin that was not loaded,
+`plugin_report.txt` next to `xscal.log` shows the report.
+
 ## Source layout
 
 - `src/address`: Address library loading
 - `src/api`: AS3 callbacks, movie interface, mod storage and file commands
-- `src/chat`: Chat session and relay connection
-- `src/common`: Small shared helpers (JSON, ASCII case)
+- `src/common`: Small shared helpers (JSON, ASCII case, log lines)
 - `src/config`: Config, EXE profiles and updateable RVAs
 - `src/datamanager`: Pip-Boy effect and time data providers
 - `src/hook`: Vtable stuf MovieRoot routing, and other stuff... and things
@@ -181,8 +177,8 @@ The Windows DLL can be cross-compiled with clang-cl and the MSVC CRT and Windows
 
 Requirements:
 
-- CMake 3.29+, Ninja, and clang, lld, and llvm (`clang-cl`, `lld-link`, `llvm-lib`, `llvm-ml`, `llvm-mt`, `llvm-rc`)
-  - Fedora: `sudo dnf install cmake ninja-build clang lld llvm`
+- CMake 3.29+, Ninja, and clang, lld, and llvm (`clang-cl`, `lld-link`, `llvm-lib`, `llvm-ml`, `llvm-mt`, `llvm-rc`, `llvm-readobj`), and Python 3
+  - Fedora: `sudo dnf install cmake ninja-build clang lld llvm python3`
 - xwin (`cargo install xwin --locked`), only if there is no Windows SDK in `~/.xwin` yet
 - The same xScal plugin SDK headers, yyjson source and libdeflate source as on Windows
 
@@ -195,7 +191,7 @@ XSCAL_LIBDEFLATE_DIR=/path/to/libdeflate \
 ./build.sh
 ```
 
-The first run downloads the Windows SDK and CRT into `~/.xwin` (accepting Microsoft's license). Set `XWIN_ROOT` to use an existing xwin splat elsewhere. The output is `build/linux-xwin/dxgi.dll`, and it is also copied to `dist/dxgi.dll`.
+The first run downloads the Windows SDK and CRT into `~/.xwin` (accepting Microsoft's license). Set `XWIN_ROOT` to use an existing xwin splat elsewhere. The output is `build/fedora-xwin/dxgi.dll`, and it is also copied to `dist/dxgi.dll`.
 
 ## Extending callbacks
 

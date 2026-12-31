@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -46,6 +47,14 @@ void InstallStartupWait(HMODULE executable) noexcept;
 // Accepted DLLs and their callbacks remain resident until process exit.
 void Load() noexcept;
 
+// Adds a plugin from Plugins.GetList to disabled.txt. It stays loaded until the
+// game closes. False when the file could not be written.
+[[nodiscard]] bool TurnOffPlugin(const wchar_t* fileName) noexcept;
+
+// xScal stops calling this plugin until the game closes. Its own threads and
+// hooks go on. Call it from one thread at a time.
+void CutOffPlugin(HMODULE library) noexcept;
+
 [[nodiscard]] std::size_t ModuleCount() noexcept;
 // Name of the active module at this position, or nullptr past the last one.
 [[nodiscard]] const char* ActiveModuleName(std::size_t index) noexcept;
@@ -62,6 +71,11 @@ void Load() noexcept;
     std::string_view moduleId, std::string_view optionId, double value) noexcept;
 // An export of the active module whose ID is moduleId, or null.
 [[nodiscard]] FARPROC FindModuleExport(std::string_view moduleId, const char* name) noexcept;
+// PNG file of a plugin from Plugins.GetList, named by its "file" value. Empty
+// when it has none. The bytes stay valid until process exit.
+[[nodiscard]] std::span<const std::uint8_t> PluginPicture(std::string_view fileName) noexcept;
+// The .xwm file or game track name (see FindGameTrack) of a loaded plugin, found the same way.
+[[nodiscard]] std::span<const std::uint8_t> PluginMusic(std::string_view fileName) noexcept;
 [[nodiscard]] bool DispatchScaleform(
     std::string_view name,
     const XScalScaleformValue* arguments,

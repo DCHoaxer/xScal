@@ -2,7 +2,9 @@
 
 #include "common/ascii_case.hpp"
 #include "hook/movie_root_hook.hpp"
+#include "modules/core/call_timing.hpp"
 #include "platform/diagnostics.hpp"
+#include "plugins/plugin_cut_off.hpp"
 #include "scaleform/native_handler.hpp"
 #include "scaleform/scaleform_layout.hpp"
 #include "scaleform/value.hpp"
@@ -62,9 +64,6 @@ constexpr std::uint32_t kMaxFunctionDepth = 8;
 // then on every 16th frame.
 constexpr std::uint32_t kEveryFrameLoadProbes = 120;
 constexpr std::uint32_t kSlowLoadProbeMask = 15;
-// GFx type code of a method read from an object. IsObjectLikeScaleformValue
-// stops at display objects.
-constexpr std::uint8_t kClosureType = 11;
 
 struct MovieHandler final {
     char swfName[kNameCapacity]{};
@@ -195,10 +194,17 @@ void NotifyAdvance(const MovieRootContext& context) noexcept;
 
 class DepthScope final {
 public:
-    DepthScope() noexcept { ++pluginDepth; }
+    template <typename Function>
+    explicit DepthScope(Function* function) noexcept
+        : timer_{timing::FindPlugin(reinterpret_cast<const void*>(function))} {
+        ++pluginDepth;
+    }
     ~DepthScope() { --pluginDepth; }
     DepthScope(const DepthScope&) = delete;
     DepthScope& operator=(const DepthScope&) = delete;
+
+private:
+    timing::CallTimer timer_;
 };
 
 using CreateFunctionRoutine = void(__fastcall*)(
@@ -287,6 +293,7 @@ void CopyText(char* destination, std::size_t capacity, std::string_view text) no
     void* userData,
     XScalMovie* movie,
     const char* path) noexcept {
+    if (plugins::IsCutOff(reinterpret_cast<const void*>(handler))) return true;
     __try {
         handler(userData, movie, path);
         return true;
@@ -303,6 +310,7 @@ void CopyText(char* destination, std::size_t capacity, std::string_view text) no
     XScalMovieFunctionFn function,
     void* userData,
     XScalMovie* movie) noexcept {
+    if (plugins::IsCutOff(reinterpret_cast<const void*>(function))) return true;
     __try {
         function(userData, movie);
         return true;
@@ -318,6 +326,7 @@ void CopyText(char* destination, std::size_t capacity, std::string_view text) no
     void* userData,
     XScalMovie* movie,
     const XScalMovieCall* call) noexcept {
+    if (plugins::IsCutOff(reinterpret_cast<const void*>(function))) return true;
     __try {
         function(userData, movie, call);
         return true;
@@ -335,6 +344,7 @@ void CopyText(char* destination, std::size_t capacity, std::string_view text) no
     XScalMovieValue* arguments,
     std::uint32_t argumentCount,
     int32_t& verdict) noexcept {
+    if (plugins::IsCutOff(reinterpret_cast<const void*>(entry.filter))) return true;
     __try {
         verdict = entry.filter(
             entry.userData, movie, methodPath, arguments, argumentCount);
@@ -397,7 +407,8 @@ void CommitCallResult(const XScalMovieValue& result, void* rawResult) noexcept {
     const auto type = BaseType(value);
     if (IsOwned(value)) {
         // The game releases it from here on; the plugin must not.
-        std::memcpy(rawResult, value.storage, layout::kValueSize);
+        // std::memcpy(rawResult, value.storage, layout::kValueSize);
+        std::memcpy(rawResult, value.storage, layout::kResultValueSize);
         RelinkMovedScaleformValue(*static_cast<ScaleformValue*>(rawResult));
         return;
     }
@@ -406,7 +417,8 @@ void CommitCallResult(const XScalMovieValue& result, void* rawResult) noexcept {
         case layout::kIntType:
         case layout::kUIntType:
         case layout::kNumberType:
-            std::memcpy(rawResult, value.storage, layout::kValueSize);
+            // std::memcpy(rawResult, value.storage, layout::kValueSize);
+            std::memcpy(rawResult, value.storage, layout::kResultValueSize);
             return;
         case layout::kStringType: {
             std::string_view text;
@@ -554,8 +566,10 @@ bool RunFunction(const MovieRootContext& context, void* userData) noexcept {
     XScalMovie movie{&context};
     bool completed{};
     {
-        DepthScope depth;
-        completed = call.registration->kind == FunctionKind::Call
+        const bool isCall = call.registration->kind == FunctionKind::Call;
+        DepthScope depth{isCall ? reinterpret_cast<const void*>(call.registration->call)
+                                : reinterpret_cast<const void*>(call.registration->function)};
+        completed = isCall
             ? RunPluginCall(call, movie)
             : CallMovieCallback(
                   call.registration->function,
@@ -1158,7 +1172,7 @@ XScalMovieRef __cdecl Retain(XScalMovie* movie, XScalMovieValue* value) noexcept
     const auto info = InspectScaleformValue(source);
     const auto type = BaseType(source);
     const bool ownedObject = IsOwned(source) &&
-        type >= layout::kObjectType && type <= kClosureType &&
+        type >= layout::kObjectType && type <= layout::kClosureType &&
         info.objectInterface != nullptr && info.data != nullptr;
     const bool primitive = !IsOwned(source) && type <= layout::kNumberType;
     if (!ownedObject && !primitive) {
@@ -1336,7 +1350,7 @@ void RunPostedWork(const MovieRootContext& context, std::uintptr_t identity) noe
     for (std::uint32_t index = 0; index < dueCount; ++index) {
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{due[index].function};
             completed = CallMovieCallback(due[index].function, due[index].userData, &movie);
         }
         if (!completed) {
@@ -1521,7 +1535,7 @@ namespace {
         }
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{handler.loaded};
             completed = CallMovieCallback(handler.loaded, handler.userData, &movie);
         }
         if (!completed) {
@@ -1554,7 +1568,7 @@ void NotifyMovieUnloading(const MovieRootContext& context, std::uintptr_t identi
         }
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{handler.unloading};
             completed = CallMovieCallback(handler.unloading, handler.userData, &movie);
         }
         if (!completed) {
@@ -1737,7 +1751,7 @@ bool InvokeFilterVisitor(const MovieRootContext& context, void* userData) noexce
         int32_t verdict{1};
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{entry.filter};
             completed = CallInvokeFilter(
                 entry,
                 &movie,
@@ -1806,7 +1820,7 @@ void NotifyLookup(
         }
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{entry.handler};
             completed =
                 CallLookupHandler(entry.handler, entry.userData, &movie, path);
         }
@@ -1835,7 +1849,7 @@ void NotifyAdvance(const MovieRootContext& context) noexcept {
         }
         bool completed{};
         {
-            DepthScope depth;
+            DepthScope depth{entry.handler};
             completed = CallMovieCallback(entry.handler, entry.userData, &movie);
         }
         if (!completed) {
@@ -1860,6 +1874,27 @@ bool IsAdvanceWatched(void* movieRoot) noexcept {
 }
 
 }  // namespace
+
+ScaleformValue BorrowArgument(const std::byte* argumentRecord) noexcept {
+    XScalMovieValue view{};
+    MakeBorrowedView(argumentRecord, true, view);
+    return AsValue(&view);
+}
+
+std::string LoadedFileName(void* movieRoot) {
+    std::scoped_lock lock{movieMutex};
+    const auto* record = FindMovieRecord(movieRoot);
+    return record != nullptr && record->loaded ? std::string{SwfFileName(record->url)} : std::string{};
+}
+
+void* MovieRootOf(std::uintptr_t identity) noexcept {
+    return reinterpret_cast<void*>(identity & kIdentityAddressMask);
+}
+
+bool AttachCallTo(std::uintptr_t identity, const XScalMovieValue& object) noexcept {
+    ScaleformValue value = AsValue(&object);
+    return sf::AttachCallTo(MovieRootOf(identity), value);
+}
 
 void AdvanceMovie(void* movieRoot) noexcept {
     // Invoke filters read the URL of the movie, so they need load detection too.

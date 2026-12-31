@@ -28,6 +28,7 @@ constexpr std::size_t kMaximumReason = 500;
 constexpr std::int64_t kMaximumInteger = std::numeric_limits<std::int64_t>::max();
 
 constexpr wchar_t kStatusFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-status.json";
+constexpr wchar_t kXScalOfferFile[] = L"Data\\XSCAL\\AddressLibrary\\xscal-update.offered";
 constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocations.json";
 
 [[nodiscard]] json::ParseOptions ParseOptions() noexcept {
@@ -615,6 +616,11 @@ constexpr wchar_t kRevocationsFile[] = L"Data\\XSCAL\\AddressLibrary\\v3-revocat
         !ReadOptionalMessageIds(root, "alwaysMessageIds", "alwaysMessageIds[]", status.alwaysMessageIds, detail)) {
         return false;
     }
+    // Older files do not have it.
+    if (root.FindMember("latestXScal") &&
+        !ReadOptionalVersion(root, "latestXScal", "latestXScal", status.hasLatestXScal, status.latestXScal, detail)) {
+        return false;
+    }
     if (!ReadList(root, "developers", "developers", kMaximumListEntries, list, detail)) {
         return false;
     }
@@ -1157,6 +1163,27 @@ const DatabaseEntry* FindDatabaseFor(
         }
     }
     return best;
+}
+
+bool ClaimXScalOffer(format::XScalVersion latest, format::XScalVersion running) noexcept {
+    if (!format::IsVersionNewer(latest, running)) {
+        return false;
+    }
+    try {
+        std::string text;
+        format::XScalVersion offered{};
+        if (ReadCacheFile(kXScalOfferFile, text) && ParseVersion(text, offered) &&
+            !format::IsVersionNewer(latest, offered)) {
+            return false;
+        }
+        std::array<char, 16> version{};
+        std::snprintf(version.data(), version.size(), "%u.%u.%u", static_cast<unsigned int>(latest.major),
+            static_cast<unsigned int>(latest.minor), static_cast<unsigned int>(latest.patch));
+        // Without the file the question would come at every start.
+        return WriteCacheFile(kXScalOfferFile, version.data());
+    } catch (...) {
+        return false;
+    }
 }
 
 const Message* FindMessage(

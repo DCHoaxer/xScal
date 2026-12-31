@@ -11,15 +11,29 @@
 #include "api/scaleform_callbacks.hpp"
 #include "api/scaleform_movie_interface.hpp"
 #include "archive/archive_stream_hook.hpp"
-#include "chat/chat_interface.hpp"
+#include "archive/texture_stream_hook.hpp"
 #include "config/config.h"
 #include "platform/diagnostics.hpp"
+#include "input/hotkey_table.hpp"
+#include "modules/console/console.hpp"
+#include "modules/core/hud_mod_loader.hpp"
 #include "modules/core/hud_mod_reload.hpp"
+#include "modules/core/perk_cards.hpp"
+#include "modules/core/world_join.hpp"
+#include "api/ui_events.hpp"
+#include "modules/core/loading_screen.hpp"
 #include "modules/core/logo_animation.hpp"
 #include "modules/core/perf_panel.hpp"
+#include "modules/core/magic_update_jobs.hpp"
 #include "modules/core/plugin_settings_menu.hpp"
+#include "plugins/plugin_links.hpp"
 #include "plugins/plugins.hpp"
+#include "datamanager/feed_changes.hpp"
 #include "datamanager/server_info.hpp"
+#include "datamanager/ui_feed_reader.hpp"
+#include "datamanager/ui_feeds.hpp"
+#include "sync/friend_platforms.hpp"
+#include "sync/joined_server.hpp"
 #include "sync/proto_sync.hpp"
 
 #include <algorithm>
@@ -135,7 +149,8 @@ void LogRuntimeConfiguration(
     static constexpr char bannerRule[] =
         "**************************************************";
     DiagnosticLog(bannerRule);
-    DiagnosticLog("xScal by @DCHoaxer95 and collaborators");
+    // DiagnosticLog("xScal by @DCHoaxer95 and collaborators");
+    DiagnosticLog("xScal by @DCHoaxer95 and collaborators 2026-2027");
     DiagnosticLog("Uses yyjson v" YYJSON_VERSION_STRING " by @ibireme");
     DiagnosticLog("Uses libdeflate v" LIBDEFLATE_VERSION_STRING " by Eric Biggers");
     // The setMember RVA comes from the Address Library, which is not loaded
@@ -682,6 +697,8 @@ struct StatusMessages final {
     // builds it does not list.
     bool hasAlways{};
     address::v3::Message always;
+    bool hasLatestXScal{};
+    address::format::XScalVersion latestXScal{};
 };
 
 [[nodiscard]] StatusMessages ReadStatusMessages(
@@ -708,6 +725,8 @@ struct StatusMessages final {
             }
             return false;
         };
+        found.hasLatestXScal = status.hasLatestXScal;
+        found.latestXScal = status.latestXScal;
         const auto* const build = address::v3::FindBuild(status, target, runtime, executable);
         found.hasEvent = (build != nullptr && first(build->messageIds, found.event)) ||
             first(status.missingMessageIds, found.event);
@@ -760,8 +779,28 @@ struct StatusMessages final {
     return true;
 }
 
+// Asks once for each new xScal version whether to open its Nexus page.
+void OfferNewXScal(const RuntimeProcessPlatform& platform, address::format::XScalVersion latest) noexcept {
+    constexpr address::format::XScalVersion running{
+        config::kXScalVersion.major, config::kXScalVersion.minor, config::kXScalVersion.patch};
+    if (!address::v3::ClaimXScalOffer(latest, running)) {
+        return;
+    }
+    std::array<wchar_t, 256> text{};
+    (void)std::swprintf(text.data(), text.size(),
+        L"xScal %u.%u.%u is out. You have %u.%u.%u.\n\nOpen the download page on Nexus Mods?",
+        static_cast<unsigned int>(latest.major), static_cast<unsigned int>(latest.minor),
+        static_cast<unsigned int>(latest.patch), static_cast<unsigned int>(running.major),
+        static_cast<unsigned int>(running.minor), static_cast<unsigned int>(running.patch));
+    // No is the default, because a key pressed for the game would answer the box.
+    if (platform.messageBox(nullptr, text.data(), L"xScal",
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES) {
+        (void)platform.openInBrowser(L"https://www.nexusmods.com/fallout76/mods/4183?tab=files");
+    }
+}
+
 // Runs on the background thread: the error boxes, the download offers, the
-// restart notice and the Always message.
+// restart notice, the Always message and the question about a new xScal.
 void RunBackgroundJob(void* context) noexcept {
     std::unique_ptr<BackgroundJob> job{static_cast<BackgroundJob*>(context)};
     if (job->versionUnreadable) {
@@ -774,17 +813,19 @@ void RunBackgroundJob(void* context) noexcept {
     // Without the flatline dialog the Always message is a box of its own,
     // once per launch, after the daily check has refreshed the status.
     const StatusMessages messages = ReadStatusMessages(job->platform, job->target, job->runtime, job->executable);
-    if (!messages.hasAlways) {
-        return;
-    }
-    try {
-        std::wstring text;
-        UINT icon{};
-        if (address::v3::BuildMessageText(messages.always, {}, text, icon)) {
-            job->platform.messageBox(nullptr, text.c_str(), L"xScal", MB_OK | icon);
+    if (messages.hasAlways) {
+        try {
+            std::wstring text;
+            UINT icon{};
+            if (address::v3::BuildMessageText(messages.always, {}, text, icon)) {
+                job->platform.messageBox(nullptr, text.c_str(), L"xScal", MB_OK | icon);
+            }
+        } catch (...) {
+            DiagnosticLog("Address Library: Always message could not be shown (out of memory)");
         }
-    } catch (...) {
-        DiagnosticLog("Address Library: Always message could not be shown (out of memory)");
+    }
+    if (job->autoUpdate && messages.hasLatestXScal) {
+        OfferNewXScal(job->platform, messages.latestXScal);
     }
 }
 
@@ -834,6 +875,7 @@ RuntimeProcessPlatform SystemRuntimeProcessPlatform() noexcept {
         &address::ReadExecutableIdentity,
         &::GetSystemTimeAsFileTime,
         &RunOnNewThread,
+        &plugins::OpenInBrowser,
     };
 }
 
@@ -868,21 +910,17 @@ VtableHookStatus Runtime::Initialize(
         return VtableHookStatus::AllocationFailed;
     }
     sf::modstorage::GlobalService().AttachFileWriter(&fileCommandService_);
-    if (config::GetRuntimeConfig().chat.enabled && !chatSession_.Start()) {
-        DiagnosticLog("xScal chat: initialization failed");
-        sf::modstorage::GlobalService().AttachFileWriter(nullptr);
-        fileCommandService_.Stop();
-        return VtableHookStatus::AllocationFailed;
-    }
-    chat::SetChatInterfaceSession(
-        config::GetRuntimeConfig().chat.enabled ? &chatSession_ : nullptr);
     sync::GlobalProtoSync().Configure(
         config::GetRuntimeConfig().protoSync.enabled,
         profile.kind == TargetKind::Steam,
         profile.protoSync,
         moduleBase);
     // Server.* reads the same world records as protoSync, on any platform.
-    datamanager::ConfigureServerInfo(profile.protoSync, moduleBase);
+    datamanager::ConfigureServerInfo(profile.protoSync, profile.playerPlatforms, moduleBase);
+    datamanager::ConfigureUiFeeds(profile.uiFeeds, moduleBase);
+    datamanager::ConfigureFeedChanges(profile.feedChanges, moduleBase);
+    sync::ConfigureJoinedServerHook(profile.matchMake, moduleBase);
+    sync::ConfigureFriendPlatformsHook(profile.playerPlatforms, moduleBase);
 
     callbackRouter_.SetTargetKind(profile.kind);
     const auto bridgeStatus = controller_.Install(
@@ -930,17 +968,21 @@ VtableHookStatus Runtime::Initialize(
             ProviderState{"Inventory", pipBoyProviders_.inventory.IsActive()},
             ProviderState{"Collections", pipBoyProviders_.collections.IsActive()},
         });
+        modules::InstallPerkCards(
+            pipBoyProviders_.perks.GetRuntime(), pipBoyProviders_.playerInfo.GetRuntime());
         (void)archive::InstallArchiveStreamHook(profile.archiveStream, moduleBase);
+        (void)archive::InstallTextureStreamHook(profile.textureStream, moduleBase);
+        modules::StartLoadingScreenChanges(profile.loadingScreen, moduleBase);
         DiagnosticLogFormat(
             "xScal Modules: {xScalPriority: %s}",
             config::GetRuntimeConfig().xscalPriority.enabled
                 ? "Enabled"
                 : "Disabled");
         xscalPriority_.Load();
+        hotkeys::LoadChanges();
         modules::InstallPerfPanel(inputState_);
+        console::SetInput(inputState_);
     } else {
-        chat::SetChatInterfaceSession(nullptr);
-        chatSession_.Stop();
         sf::modstorage::GlobalService().AttachFileWriter(nullptr);
         fileCommandService_.Stop();
     }
@@ -1098,9 +1140,15 @@ VtableHookStatus InitializeCurrentProcess(
         plugins::SetTargetKind(profile.kind);
         plugins::SetScaleformMovieInterface(
             movieapi::Interface(), movieapi::InterfaceV1());
+        modules::SetMagicUpdateSetting(
+            profile.magicUpdateSettingOffset != 0 ? base + profile.magicUpdateSettingOffset : 0);
         modules::InstallPluginSettingsMenu();
         modules::InstallLogoAnimation();
         modules::InstallHudModReload();
+        modules::InstallHudModLoader();
+        console::Install();
+        modules::InstallWorldJoin();
+        InstallUiEvents();
         modules::SetPerfPanelGameVersion(found);
     }
     StartBackgroundJob(platform, std::move(job));

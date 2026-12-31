@@ -1,5 +1,6 @@
 #include "api/internal/enemy_meter_data.hpp"
 
+#include "api/internal/meter_members.hpp"
 #include "common/json.hpp"
 
 #include <algorithm>
@@ -8,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,38 +17,12 @@
 namespace sf::enemy_meter {
 namespace {
 
+using meter_members::ReadMember;
+
 constexpr char kMeterPath[] =
     "root1.TopCenterGroup_mc.EnemyHealthMeter_mc";
-constexpr char kMeterVisiblePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.visible";
-constexpr char kEnemyBarVisiblePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBarEnemy_mc.visible";
-constexpr char kFriendlyBarVisiblePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBarFriendly_mc.visible";
-constexpr char kGenericBarVisiblePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBar_mc.visible";
-constexpr char kNamePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc."
-    "DisplayText_mc.DisplayText_tf.text";
-constexpr char kLevelPath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc."
-    "LevelText_mc.LevelText_tf.text";
-constexpr char kEncounterVisiblePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc."
-    "EncounterHolder_mc.visible";
-constexpr char kEncounterLevelFramePath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc."
-    "EncounterHolder_mc.Encounter_mc.currentFrame";
-constexpr char kEnemyPercentPath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBarEnemy_mc.Percent";
-constexpr char kFriendlyPercentPath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBarFriendly_mc.Percent";
-constexpr char kGenericPercentPath[] =
-    "root1.TopCenterGroup_mc.EnemyHealthMeter_mc.MeterBar_mc.Percent";
-constexpr char kRolloverVisiblePath[] =
-    "root1.CenterGroup_mc.RolloverWidget_mc.visible";
-constexpr char kRolloverNamePath[] =
-    "root1.CenterGroup_mc.RolloverWidget_mc.RolloverName_tf.text";
+constexpr char kRolloverPath[] =
+    "root1.CenterGroup_mc.RolloverWidget_mc";
 
 constexpr std::array<const char*, 6> kResistanceNames{
     "damage",
@@ -138,40 +112,18 @@ void TrimAscii(std::string& value) {
     return "neutral";
 }
 
-[[nodiscard]] bool QueryUnsigned(
+[[nodiscard]] std::uint32_t ReadEncounterType(
     const MovieRootContext& context,
-    const char* path,
-    std::uint32_t& result) noexcept {
-    double value{};
-    if (!GetScaleformNumber(context, path, value) ||
-        value < 0.0 ||
-        value > static_cast<double>(
-            (std::numeric_limits<std::uint32_t>::max)()) ||
-        std::trunc(value) != value) {
-        return false;
-    }
-    result = static_cast<std::uint32_t>(value);
-    return true;
-}
-
-void ReadEncounterType(
-    const MovieRootContext& context,
-    std::uint32_t& bossType) noexcept {
-    bossType = 0;
-
+    ScaleformValue& meter) {
     bool holderVisible{};
-    if (!GetScaleformBoolean(
-            context, kEncounterVisiblePath, holderVisible) ||
-        !holderVisible) {
-        return;
+    double frame{};
+    if (!ReadMember(context, meter, holderVisible, "EncounterHolder_mc", "visible") ||
+        !holderVisible ||
+        !ReadMember(context, meter, frame, "EncounterHolder_mc", "Encounter_mc", "currentFrame") ||
+        (frame != 1.0 && frame != 2.0 && frame != 3.0)) {
+        return 0;
     }
-
-    std::uint32_t levelFrame{};
-    if (QueryUnsigned(
-            context, kEncounterLevelFramePath, levelFrame) &&
-        levelFrame >= 1 && levelFrame <= 3) {
-        bossType = levelFrame;
-    }
+    return static_cast<std::uint32_t>(frame);
 }
 
 [[nodiscard]] bool ReadHostility(
@@ -192,24 +144,33 @@ ReadStatus ReadSnapshot(
     Snapshot& snapshot) noexcept {
     snapshot = {};
     try {
-        if (!HasScaleformObject(context, kMeterPath)) {
+        // if (!HasScaleformObject(context, kMeterPath)) {
+        //     return ReadStatus::MeterUnavailable;
+        // }
+        ScaleformValue meter{};
+        ScopedScaleformValue releaseMeter{context, meter};
+        if (!GetScaleformVariable(context, kMeterPath, meter) ||
+            !IsObjectLikeScaleformValue(meter)) {
             return ReadStatus::MeterUnavailable;
         }
 
         bool meterVisible{};
-        const bool hasMeterVisible =
-            GetScaleformBoolean(context, kMeterVisiblePath, meterVisible);
-        bool rolloverVisible{};
-        const bool hasRolloverVisible =
-            GetScaleformBoolean(
-                context, kRolloverVisiblePath, rolloverVisible);
-        if ((!hasMeterVisible || !meterVisible) &&
-            (!hasRolloverVisible || !rolloverVisible)) {
-            return ReadStatus::NoTarget;
+        (void)ReadMember(context, meter, meterVisible, "visible");
+
+        ScaleformValue rollover{};
+        ScopedScaleformValue releaseRollover{context, rollover};
+        if (!meterVisible) {
+            bool rolloverVisible{};
+            if (!GetScaleformVariable(context, kRolloverPath, rollover) ||
+                !IsObjectLikeScaleformValue(rollover) ||
+                !ReadMember(context, rollover, rolloverVisible, "visible") ||
+                !rolloverVisible) {
+                return ReadStatus::NoTarget;
+            }
         }
 
         std::string name;
-        if (!GetScaleformString(context, kNamePath, name)) {
+        if (!ReadMember(context, meter, name, "DisplayText_mc", "DisplayText_tf", "text")) {
             return ReadStatus::NoTarget;
         }
         TrimAscii(name);
@@ -217,10 +178,9 @@ ReadStatus ReadSnapshot(
             return ReadStatus::NoTarget;
         }
 
-        if (!hasMeterVisible || !meterVisible) {
+        if (!meterVisible) {
             std::string rolloverName;
-            if (!GetScaleformString(
-                    context, kRolloverNamePath, rolloverName)) {
+            if (!ReadMember(context, rollover, rolloverName, "RolloverName_tf", "text")) {
                 return ReadStatus::NoTarget;
             }
             TrimAscii(rolloverName);
@@ -229,29 +189,24 @@ ReadStatus ReadSnapshot(
             }
         }
 
+        // Each stays false when the bar can't be read.
         bool enemyBarVisible{};
-        const bool hasEnemyBarVisible =
-            GetScaleformBoolean(
-                context, kEnemyBarVisiblePath, enemyBarVisible);
+        (void)ReadMember(context, meter, enemyBarVisible, "MeterBarEnemy_mc", "visible");
         bool friendlyBarVisible{};
-        const bool hasFriendlyBarVisible =
-            GetScaleformBoolean(
-                context, kFriendlyBarVisiblePath, friendlyBarVisible);
+        (void)ReadMember(context, meter, friendlyBarVisible, "MeterBarFriendly_mc", "visible");
         bool genericBarVisible{};
-        const bool hasGenericBarVisible =
-            GetScaleformBoolean(
-                context, kGenericBarVisiblePath, genericBarVisible);
+        (void)ReadMember(context, meter, genericBarVisible, "MeterBar_mc", "visible");
 
         TargetKind kind{};
-        if (hasFriendlyBarVisible && friendlyBarVisible) {
+        if (friendlyBarVisible) {
             kind = TargetKind::Friendly;
-        } else if (hasGenericBarVisible && genericBarVisible) {
+        } else if (genericBarVisible) {
             bool hostile{};
             const bool hasHostility = ReadHostility(context, hostile);
             kind = hasHostility && !hostile
                 ? TargetKind::Friendly
                 : TargetKind::Neutral;
-        } else if (hasEnemyBarVisible && enemyBarVisible) {
+        } else if (enemyBarVisible) {
             kind = TargetKind::Enemy;
         } else {
             bool hostile{};
@@ -263,29 +218,21 @@ ReadStatus ReadSnapshot(
 
         std::string levelText;
         std::optional<std::uint32_t> level;
-        if (GetScaleformString(context, kLevelPath, levelText)) {
+        if (ReadMember(context, meter, levelText, "LevelText_mc", "LevelText_tf", "text")) {
             level = ParseLevel(std::move(levelText));
         }
 
-        std::uint32_t bossType{};
-        ReadEncounterType(context, bossType);
+        const std::uint32_t bossType = ReadEncounterType(context, meter);
 
         double percent{};
         bool hasPercent{};
         if (kind == TargetKind::Enemy) {
-            hasPercent = GetScaleformNumber(
-                context, kEnemyPercentPath, percent);
-        } else if (kind == TargetKind::Friendly) {
-            hasPercent = GetScaleformNumber(
-                context, kGenericPercentPath, percent);
-            if (!hasPercent) {
-                hasPercent =
-                    GetScaleformNumber(
-                        context, kFriendlyPercentPath, percent);
-            }
+            hasPercent = ReadMember(context, meter, percent, "MeterBarEnemy_mc", "Percent");
         } else {
-            hasPercent = GetScaleformNumber(
-                context, kGenericPercentPath, percent);
+            hasPercent = ReadMember(context, meter, percent, "MeterBar_mc", "Percent");
+            if (!hasPercent && kind == TargetKind::Friendly) {
+                hasPercent = ReadMember(context, meter, percent, "MeterBarFriendly_mc", "Percent");
+            }
         }
 
         snapshot.name = std::move(name);

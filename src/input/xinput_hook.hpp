@@ -7,6 +7,8 @@
 #include <Windows.h>
 #include <Xinput.h>
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -50,6 +52,26 @@ using ForwardedGamepadQuery = bool(*)(
     VtableHookPlatform::VirtualQueryFn virtualQuery,
     std::string_view moduleName,
     std::string_view functionName) noexcept;
+
+// Asking XInput for an index without a controller is slow, so xinput1_4 is asked about an empty index
+// only once a second.
+class EmptyIndexTimer final {
+public:
+    [[nodiscard]] bool IsDue(DWORD userIndex, ULONGLONG now) const noexcept {
+        if (userIndex >= nextCheck_.size())
+            return true;
+        return now >= nextCheck_[userIndex].load(std::memory_order_relaxed);
+    }
+    void Record(DWORD userIndex, bool connected, ULONGLONG now) noexcept {
+        if (userIndex < nextCheck_.size())
+            nextCheck_[userIndex].store(connected ? 0 : now + kRetryMs, std::memory_order_relaxed);
+    }
+
+    static constexpr ULONGLONG kRetryMs = 1000;
+
+private:
+    std::array<std::atomic<ULONGLONG>, XUSER_MAX_COUNT> nextCheck_{};
+};
 
 class GamepadInputFilterController final {
 public:
@@ -113,6 +135,7 @@ private:
 [[nodiscard]] bool UnsuppressGamepadAnalogForGame(
     std::uint32_t userIndex) noexcept;
 [[nodiscard]] bool ClearGamepadSuppressionsForGame() noexcept;
+void HideGamepadsFromGame(bool hidden) noexcept;
 
 [[nodiscard]] DWORD WINAPI HookedXInputGetState(
     DWORD userIndex,

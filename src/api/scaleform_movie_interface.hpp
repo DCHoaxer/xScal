@@ -3,7 +3,9 @@
 #include "scaleform/abi.hpp"
 #include "xscal/plugin_api.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace sf {
 struct MovieRootContext;
@@ -31,12 +33,21 @@ void NotifyLookup(
     const MovieRootContext& context,
     const char* path) noexcept;
 
+// An argument of a native call as a value that is not owned. Valid during the call.
+[[nodiscard]] ScaleformValue BorrowArgument(const std::byte* argumentRecord) noexcept;
+
 // Called for every movie on every AdvanceFrame, after the original returned.
 // Returns at once when no plugin uses movie handlers, invoke filters, posted
 // work or advance watches. Otherwise runs posted work, detects that root1
 // exists, tells matching movie handlers about the loaded movie and calls the
 // advance handlers when the movie is watched.
 void AdvanceMovie(void* movieRoot) noexcept;
+
+[[nodiscard]] std::string LoadedFileName(void* movieRoot);
+
+// only valid while that movie is handled
+[[nodiscard]] void* MovieRootOf(std::uintptr_t identity) noexcept;
+[[nodiscard]] bool AttachCallTo(std::uintptr_t identity, const XScalMovieValue& object) noexcept;
 // Called when a MovieRoot is about to be destroyed, before ForgetMovie. Calls
 // the unloading handlers of a loaded movie, releases the values plugins
 // retained from it, and drops its posted work and movie record.

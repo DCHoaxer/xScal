@@ -72,15 +72,9 @@ bool HasScaleformObject(
         IsObjectLikeScaleformValue(value);
 }
 
-bool GetScaleformBoolean(
-    const MovieRootContext& context,
-    const char* path,
+bool TryDecodeScaleformValueBoolean(
+    const ScaleformValue& value,
     bool& result) noexcept {
-    ScaleformValue value{};
-    ScopedScaleformValue release{context, value};
-    if (!GetScaleformVariable(context, path, value)) {
-        return false;
-    }
     const auto type = static_cast<std::uint8_t>(
         InspectScaleformValue(value).rawType & layout::kTypeMask);
     if (type != layout::kBooleanType) {
@@ -91,16 +85,19 @@ bool GetScaleformBoolean(
     return true;
 }
 
-bool GetScaleformNumber(
+bool GetScaleformBoolean(
     const MovieRootContext& context,
     const char* path,
-    double& result) noexcept {
+    bool& result) noexcept {
     ScaleformValue value{};
     ScopedScaleformValue release{context, value};
-    if (!GetScaleformVariable(context, path, value)) {
-        return false;
-    }
+    return GetScaleformVariable(context, path, value) &&
+        TryDecodeScaleformValueBoolean(value, result);
+}
 
+bool TryDecodeScaleformValueNumber(
+    const ScaleformValue& value,
+    double& result) noexcept {
     const auto type = static_cast<std::uint8_t>(
         InspectScaleformValue(value).rawType & layout::kTypeMask);
     switch (type) {
@@ -159,6 +156,7 @@ ResolveScaleformApiStatus ResolveScaleformApi(
     std::uintptr_t setMember{};
     std::uintptr_t releaseValue{};
     std::uintptr_t invoke{};
+    std::uintptr_t visitMembers{};
     if (!platform::TryAddAddress(
             moduleBase, profile.getMemberOffset, getMember) ||
         !platform::TryAddAddress(
@@ -173,10 +171,16 @@ ResolveScaleformApiStatus ResolveScaleformApi(
          invoke == 0)) {
         return ResolveScaleformApiStatus::AddressOverflow;
     }
+    if (profile.visitMembersOffset != 0 &&
+        !platform::TryAddAddress(moduleBase, profile.visitMembersOffset, visitMembers)) {
+        return ResolveScaleformApiStatus::AddressOverflow;
+    }
     if (!platform::AreExecutableAddresses(
             virtualQuery, {getMember, setMember, releaseValue}) ||
         (invoke != 0 &&
-         !platform::AreExecutableAddresses(virtualQuery, {invoke}))) {
+         !platform::AreExecutableAddresses(virtualQuery, {invoke})) ||
+        (visitMembers != 0 &&
+         !platform::AreExecutableAddresses(virtualQuery, {visitMembers}))) {
         return ResolveScaleformApiStatus::TargetNotExecutable;
     }
     resolved.getMember =
@@ -186,6 +190,7 @@ ResolveScaleformApiStatus ResolveScaleformApi(
     resolved.releaseValue =
         reinterpret_cast<ScaleformReleaseValueRoutine>(releaseValue);
     resolved.invoke = reinterpret_cast<ScaleformInvokeRoutine>(invoke);
+    resolved.visitMembers = reinterpret_cast<ScaleformVisitMembersRoutine>(visitMembers);
     return ResolveScaleformApiStatus::Resolved;
 }
 
@@ -313,7 +318,6 @@ bool CreateScaleformObject(
 bool CreateUnnamedScaleformObject(
     const MovieRootContext& context,
     ScaleformValue& outValue) noexcept {
-    // Bridge objects (version, modStorage, chatInterface) are created without a class name.
     return CreateObjectValue(context, nullptr, nullptr, 0, outValue);
 }
 

@@ -99,6 +99,8 @@ struct SignatureResult {
     // True when DeveloperRevoked or BuildRevoked came from the online list
     // set with SetOnlineRevocations and not from the compiled lists.
     bool onlineRevocation = false;
+    // The signature file, once it has been parsed.
+    PluginSignature file{};
 };
 
 // Checks the DLL open in dllFile against signatureFile. dllFile is read from

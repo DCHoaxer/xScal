@@ -66,7 +66,8 @@ bool PipBoyStatsEffectsProvider::IsActive() const noexcept {
 }
 
 StatsEffectsRequestStatus PipBoyStatsEffectsProvider::Request(
-    std::shared_ptr<const std::string>& json) noexcept {
+    std::shared_ptr<const std::string>& json,
+    bool needsFresh) noexcept {
     json.reset();
 
     std::shared_lock lifecycleLock{lifecycleMutex_};
@@ -98,7 +99,7 @@ StatsEffectsRequestStatus PipBoyStatsEffectsProvider::Request(
     if (!snapshotLock.owns_lock()) {
         return deliverCached(kCacheLifetimeMilliseconds);
     }
-    if (deliverCached(kFreshnessMilliseconds) ==
+    if (!needsFresh && deliverCached(kFreshnessMilliseconds) ==
         StatsEffectsRequestStatus::Delivered) {
         return StatsEffectsRequestStatus::Delivered;
     }
@@ -128,6 +129,20 @@ StatsEffectsRequestStatus PipBoyStatsEffectsProvider::Request(
         return StatsEffectsRequestStatus::SnapshotUnavailable;
     }
     return StatsEffectsRequestStatus::Delivered;
+}
+
+std::uint32_t PipBoyStatsEffectsProvider::FindChangeNumber() noexcept {
+    const std::shared_lock lock{lifecycleMutex_};
+    if (!installed_) {
+        return 0;
+    }
+    std::uint64_t key{};
+    switch (ReadNativeActiveEffectListKey(runtime_, key)) {
+        case ActiveEffectListStatus::Read: return changes_.Update(key);
+        case ActiveEffectListStatus::Busy: return changes_.Number();
+        case ActiveEffectListStatus::Unavailable: break;
+    }
+    return 0;
 }
 
 }

@@ -1,5 +1,6 @@
 #include "api/internal/stealth_meter_data.hpp"
 
+#include "api/internal/meter_members.hpp"
 #include "common/json.hpp"
 
 #include <algorithm>
@@ -12,19 +13,10 @@
 namespace sf::stealth_meter {
 namespace {
 
+using meter_members::ReadMember;
+
 constexpr char kMeterPath[] =
     "root1.TopCenterGroup_mc.StealthMeter_mc";
-constexpr char kMeterVisiblePath[] =
-    "root1.TopCenterGroup_mc.StealthMeter_mc.visible";
-constexpr char kStateFramePath[] =
-    "root1.TopCenterGroup_mc.StealthMeter_mc."
-    "Internal_mc.stealthTextStates.currentFrame";
-constexpr char kTextPath[] =
-    "root1.TopCenterGroup_mc.StealthMeter_mc."
-    "Internal_mc.stealthTextStates.stealthTextAnimStates."
-    "StealthTextInstance.text";
-constexpr char kPercentPath[] =
-    "root1.TopCenterGroup_mc.StealthMeter_mc.LastPercent";
 constexpr std::uint32_t kHiddenLastFrame = 6;
 constexpr std::uint32_t kDetectedLastFrame = 12;
 constexpr std::uint32_t kCautionLastFrame = 73;
@@ -72,7 +64,13 @@ ReadStatus ReadSnapshot(
     Snapshot& snapshot) noexcept {
     snapshot = {};
     try {
-        if (!HasScaleformObject(context, kMeterPath)) {
+        // if (!HasScaleformObject(context, kMeterPath)) {
+        //     return ReadStatus::MeterUnavailable;
+        // }
+        ScaleformValue meter{};
+        ScopedScaleformValue releaseMeter{context, meter};
+        if (!GetScaleformVariable(context, kMeterPath, meter) ||
+            !IsObjectLikeScaleformValue(meter)) {
             return ReadStatus::MeterUnavailable;
         }
 
@@ -80,10 +78,11 @@ ReadStatus ReadSnapshot(
         double stateFrameValue{};
         double percent{};
         std::string text;
-        if (!GetScaleformBoolean(context, kMeterVisiblePath, visible) ||
-            !GetScaleformNumber(context, kStateFramePath, stateFrameValue) ||
-            !GetScaleformNumber(context, kPercentPath, percent) ||
-            !GetScaleformString(context, kTextPath, text)) {
+        if (!ReadMember(context, meter, visible, "visible") ||
+            !ReadMember(context, meter, stateFrameValue, "Internal_mc", "stealthTextStates", "currentFrame") ||
+            !ReadMember(context, meter, percent, "LastPercent") ||
+            !ReadMember(context, meter, text, "Internal_mc", "stealthTextStates", "stealthTextAnimStates",
+                "StealthTextInstance", "text")) {
             return ReadStatus::MeterUnavailable;
         }
 

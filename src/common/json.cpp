@@ -239,6 +239,22 @@ private:
     return ParseErrorCode::InvalidSyntax;
 }
 
+// std::to_chars for float and double adds about 120 KB of tables to dxgi.dll.
+bool AppendReal(const yyjson_val& number, std::string& output) {
+    char buffer[64]{};
+    const char* const end = yyjson_write_number(&number, buffer);
+    if (end == nullptr) {
+        return false;
+    }
+    std::string_view text{buffer, static_cast<std::size_t>(end - buffer)};
+    // yyjson writes 5 as 5.0
+    if (text.ends_with(".0")) {
+        text.remove_suffix(2);
+    }
+    output.append(text);
+    return true;
+}
+
 }  // namespace
 
 Value::Value(yyjson_val* value) noexcept : value_{value} {}
@@ -364,17 +380,6 @@ bool MemberIterator::Next(
     name = std::string_view{yyjson_get_str(key), yyjson_get_len(key)};
     value = Value{yyjson_obj_iter_get_val(key)};
     return true;
-}
-
-MemberStatus Value::ReadBooleanMember(
-    std::string_view name,
-    bool& value) const noexcept {
-    value = false;
-    Value member;
-    const auto status = FindTypedMember(*this, name, Type::Boolean, member);
-    return status == MemberStatus::Found && member.ReadBoolean(value)
-        ? MemberStatus::Found
-        : status;
 }
 
 MemberStatus Value::ReadIntegerMember(
@@ -584,13 +589,18 @@ bool AppendFloat(float value, std::string& output) {
     if (!std::isfinite(value)) {
         return false;
     }
-    char buffer[64]{};
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    if (result.ec != std::errc{}) {
+    yyjson_val number{};
+    yyjson_set_float(&number, value);
+    return AppendReal(number, output);
+}
+
+bool AppendDouble(double value, std::string& output) {
+    if (!std::isfinite(value)) {
         return false;
     }
-    output.append(buffer, result.ptr);
-    return true;
+    yyjson_val number{};
+    yyjson_set_real(&number, value);
+    return AppendReal(number, output);
 }
 
 }  // namespace sf::json

@@ -5,6 +5,7 @@ struct ID3D11Device;
 struct ID3D11DeviceContext;
 
 #include <cstddef>
+#include <cstdint>
 
 namespace sf {
 class InputState;
@@ -24,6 +25,8 @@ void InstallPerfPanel(InputState& input) noexcept;
 // installed yet, or the key has no label.
 [[nodiscard]] bool PerfPanelKeyLabel(char* out, std::size_t size) noexcept;
 
+[[nodiscard]] std::uint8_t PerfPanelKey() noexcept;
+
 // The game's version for the line under the graphs, read once at startup.
 void SetPerfPanelGameVersion(const config::RuntimeVersion& version) noexcept;
 
@@ -34,5 +37,8 @@ void DrawPerfPanel(
     IDXGISwapChain* swapChain,
     ID3D11Device* device,
     ID3D11DeviceContext* context) noexcept;
+
+// True while the panel or its overlay strip is on screen. Only for the thread that presents.
+[[nodiscard]] bool IsPerfPanelDrawn() noexcept;
 
 }  // namespace sf::modules

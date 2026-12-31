@@ -1,6 +1,7 @@
 #include "sync/world_players.hpp"
 
 #include "datamanager/game_read_lock.hpp"
+#include "sync/friend_platforms.hpp"
 #include "platform/native_access.hpp"
 
 #include <algorithm>
@@ -18,10 +19,13 @@ constexpr std::size_t kPlayerMapOffset = 0x68;
 constexpr std::size_t kLocalPlayerIdOffset = 0x78;
 constexpr std::size_t kPlayerMapLockOffset = 0x7C;
 // FindPlayerRecordByPlayerId 0x1420739E0.
-constexpr std::size_t kRecordOwnerOffset = 0x388;
 constexpr std::size_t kRecordManagerOffset = 0x98;
 constexpr std::size_t kRecordMapOffset = 0x88;
 constexpr std::size_t kRecordMapLockOffset = 0x60;
+constexpr std::size_t kTeamOffset = 0xB0;
+constexpr std::size_t kTeamDataOffset = 0x28;
+constexpr std::size_t kTeamLocalAccountOffset = 0x60;
+constexpr std::size_t kTeamOwnerOffset = 0x90;
 constexpr std::size_t kNodeLeftOffset = 0x0;
 constexpr std::size_t kNodeParentOffset = 0x8;
 constexpr std::size_t kNodeRightOffset = 0x10;
@@ -32,6 +36,7 @@ constexpr std::size_t kRecordNameOffset = 0x00;
 constexpr std::size_t kRecordAccountIdOffset = 0x60;
 constexpr std::size_t kMaximumMapSteps = 1024;
 constexpr std::size_t kMaximumPlayers = 256;
+constexpr std::size_t kMaximumPlatforms = 512;
 
 template <class T>
 [[nodiscard]] bool ReadValue(std::uintptr_t address, T& value) noexcept {
@@ -125,18 +130,18 @@ void VisitMapNodes(std::uintptr_t head, Visit&& visit) noexcept {
     }
 }
 
-// Fills player.name and player.nameKey from the record's MSVC std::string.
-void ReadPlayerName(std::uintptr_t address, WorldPlayer& player) noexcept {
+using RecordText = std::array<char, kMaximumPlayerNameLength>;
+
+[[nodiscard]] std::string_view ReadRecordText(std::uintptr_t address, RecordText& text) noexcept {
     struct MsvcString final {
         std::array<char, 16> buffer;
         std::size_t size;
         std::size_t capacity;
     } value{};
     if (!ReadValue(address, value) || value.size == 0 ||
-        value.size > kMaximumPlayerNameLength || value.capacity < value.size) {
-        return;
+        value.size > text.size() || value.capacity < value.size) {
+        return {};
     }
-    std::array<char, kMaximumPlayerNameLength> text{};
     if (value.capacity <= 15) {
         std::memcpy(text.data(), value.buffer.data(), value.size);
     } else {
@@ -144,12 +149,21 @@ void ReadPlayerName(std::uintptr_t address, WorldPlayer& player) noexcept {
         std::memcpy(&data, value.buffer.data(), sizeof(data));
         if (data == 0 ||
             !platform::TryCopyBytes(reinterpret_cast<const void*>(data), text.data(), value.size)) {
-            return;
+            return {};
         }
     }
-    std::memcpy(player.name.data(), text.data(), value.size);
-    player.name[value.size] = '\0';
-    player.nameKey = NameKey(std::string_view(text.data(), value.size));
+    return {text.data(), value.size};
+}
+
+void ReadPlayerName(std::uintptr_t address, WorldPlayer& player) noexcept {
+    RecordText text{};
+    const std::string_view name = ReadRecordText(address, text);
+    if (name.empty()) {
+        return;
+    }
+    std::memcpy(player.name.data(), name.data(), name.size());
+    player.name[name.size()] = '\0';
+    player.nameKey = NameKey(name);
 }
 
 // Try-lock, so a game writer never stalls the caller.
@@ -186,11 +200,12 @@ bool ReadWorldAddresses(
     if (moduleBase == 0 || profile.playerManagerGlobal == 0 || profile.recordOwnerGlobal == 0 ||
         profile.worldDataModelGlobal == 0 || profile.worldDataModelVtable == 0 ||
         profile.tryAcquireReadLock == 0 || profile.releaseReadLock == 0 ||
-        profile.joinedWorldOffset == 0) {
+        profile.recordOwnerOffset == 0 || profile.joinedWorldOffset == 0) {
         return false;
     }
     addresses.playerManagerGlobal = moduleBase + profile.playerManagerGlobal;
     addresses.recordOwnerGlobal = moduleBase + profile.recordOwnerGlobal;
+    addresses.recordOwnerOffset = profile.recordOwnerOffset;
     addresses.worldDataModelGlobal = moduleBase + profile.worldDataModelGlobal;
     addresses.worldDataModelVtable = moduleBase + profile.worldDataModelVtable;
     addresses.tryAcquireReadLock = moduleBase + profile.tryAcquireReadLock;
@@ -208,6 +223,23 @@ std::uint64_t AccountIdKey(std::uint64_t accountId) noexcept {
         bytes[index] = static_cast<std::uint8_t>(accountId >> (index * 8));
     }
     return HashBytes("xscal-proto-sync-account:", bytes.data(), bytes.size(), false);
+}
+
+PlatformIdFormat ClassifyPlatformId(std::string_view id) noexcept {
+    const auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto isHex = [&](char c) {
+        return isDigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    };
+    if (id.empty()) {
+        return PlatformIdFormat::None;
+    }
+    if (id.size() == 17 && id.starts_with("7656119") && std::all_of(id.begin(), id.end(), isDigit)) {
+        return PlatformIdFormat::SteamId64;
+    }
+    if (id.size() == 40 && std::all_of(id.begin(), id.end(), isHex)) {
+        return PlatformIdFormat::Hex40;
+    }
+    return id.size() == 36 ? PlatformIdFormat::Text36 : PlatformIdFormat::Other;
 }
 
 std::uint64_t NameKey(std::string_view name) noexcept {
@@ -243,6 +275,56 @@ std::uint64_t ReadJoinedWorldId(const WorldAddresses& addresses) noexcept {
     return worldId;
 }
 
+std::uint64_t ReadLocalAccountId(const WorldAddresses& addresses) noexcept {
+    std::uintptr_t playerManager{};
+    std::uint32_t localId{};
+    std::uintptr_t owner{};
+    std::uintptr_t ownerChild{};
+    std::uintptr_t recordManager{};
+    std::uintptr_t recordHead{};
+    if (!ReadValue(addresses.playerManagerGlobal, playerManager) || playerManager == 0 ||
+        !ReadValue(playerManager + kLocalPlayerIdOffset, localId) ||
+        !ReadValue(addresses.recordOwnerGlobal, owner) || owner == 0 ||
+        !ReadValue(owner + addresses.recordOwnerOffset, ownerChild) || ownerChild == 0 ||
+        !ReadValue(ownerChild + kRecordManagerOffset, recordManager) || recordManager == 0 ||
+        !ReadValue(recordManager + kRecordMapOffset, recordHead) || recordHead == 0) {
+        return 0;
+    }
+    MapReadLock lock{addresses, recordManager + kRecordMapLockOffset};
+    if (!lock.IsHeld()) {
+        return 0;
+    }
+    std::uint64_t accountId{};
+    VisitMapNodes(recordHead, [&](std::uintptr_t node) noexcept {
+        std::uint32_t playerId{};
+        std::uintptr_t record{};
+        if (ReadValue(node + kNodeKeyOffset, playerId) && playerId == localId &&
+            ReadValue(node + kNodeValueOffset, record) && record != 0) {
+            (void)ReadValue(record + kRecordAccountIdOffset, accountId);
+        }
+    });
+    return accountId;
+}
+
+std::uint64_t ReadTeamAccountId(const WorldAddresses& addresses) noexcept {
+    std::uintptr_t owner{};
+    std::uintptr_t ownerChild{};
+    std::uintptr_t team{};
+    std::uintptr_t teamOwner{};
+    std::uintptr_t teamData{};
+    std::uint64_t accountId{};
+    if (!ReadValue(addresses.recordOwnerGlobal, owner) || owner == 0 ||
+        !ReadValue(owner + addresses.recordOwnerOffset, ownerChild) || ownerChild == 0 ||
+        !ReadValue(ownerChild + kTeamOffset, team) || team == 0 ||
+        // points back, so another layout reads as no team
+        !ReadValue(team + kTeamOwnerOffset, teamOwner) || teamOwner != ownerChild ||
+        !ReadValue(team + kTeamDataOffset, teamData) || teamData == 0 ||
+        !ReadValue(team + kTeamLocalAccountOffset, accountId)) {
+        return 0;
+    }
+    return accountId;
+}
+
 bool ReadWorldPlayers(
     const WorldAddresses& addresses,
     std::vector<WorldPlayer>& players) noexcept {
@@ -258,7 +340,8 @@ bool ReadWorldPlayers(
         !ReadValue(playerManager + kPlayerMapOffset, playerHead) || playerHead == 0 ||
         !ReadValue(playerManager + kLocalPlayerIdOffset, localId) ||
         !ReadValue(addresses.recordOwnerGlobal, owner) || owner == 0 ||
-        !ReadValue(owner + kRecordOwnerOffset, ownerChild) || ownerChild == 0 ||
+        // !ReadValue(owner + kRecordOwnerOffset, ownerChild) || ownerChild == 0 ||
+        !ReadValue(owner + addresses.recordOwnerOffset, ownerChild) || ownerChild == 0 ||
         !ReadValue(ownerChild + kRecordManagerOffset, recordManager) || recordManager == 0 ||
         !ReadValue(recordManager + kRecordMapOffset, recordHead) || recordHead == 0) {
         return false;
@@ -312,6 +395,66 @@ bool ReadWorldPlayers(
             player->accountKey = AccountIdKey(accountId);
         }
         ReadPlayerName(record + kRecordNameOffset, *player);
+        if (addresses.platforms.recordPlatformIdOffset != 0) {
+            RecordText platformId{};
+            player->platformIdFormat = ClassifyPlatformId(
+                ReadRecordText(record + addresses.platforms.recordPlatformIdOffset, platformId));
+        }
+    });
+    return true;
+}
+
+bool ReadPlayerPlatforms(
+    const WorldAddresses& addresses,
+    std::vector<PlayerPlatform>& players) noexcept {
+    players.clear();
+    const config::PlayerPlatformsProfile& platforms = addresses.platforms;
+    if (platforms.recordsAccountMapOffset == 0) {
+        return true;
+    }
+    std::uintptr_t owner{};
+    std::uintptr_t ownerChild{};
+    std::uintptr_t recordManager{};
+    std::uintptr_t recordHead{};
+    if (!ReadValue(addresses.recordOwnerGlobal, owner) || owner == 0 ||
+        !ReadValue(owner + addresses.recordOwnerOffset, ownerChild) || ownerChild == 0 ||
+        !ReadValue(ownerChild + kRecordManagerOffset, recordManager) || recordManager == 0 ||
+        !ReadValue(recordManager + platforms.recordsAccountMapOffset, recordHead) || recordHead == 0) {
+        return false;
+    }
+    try {
+        players.reserve(kMaximumPlatforms);
+    } catch (...) {
+        return false;
+    }
+    MapReadLock lock{addresses, recordManager + kRecordMapLockOffset};
+    if (!lock.IsHeld()) {
+        return false;
+    }
+    // friends and recent players are in here too
+    VisitMapNodes(recordHead, [&](std::uintptr_t node) noexcept {
+        std::uintptr_t record{};
+        if (players.size() >= kMaximumPlatforms ||
+            !ReadValue(node + kNodeValueOffset, record) || record == 0) {
+            return;
+        }
+        RecordText text{};
+        PlayerPlatform player;
+        player.format =
+            ClassifyPlatformId(ReadRecordText(record + platforms.recordPlatformIdOffset, text));
+        if (player.format == PlatformIdFormat::Text36) {
+            player.format =
+                FindFriendPlatform(ReadRecordText(record + platforms.recordAccountGuidOffset, text));
+        }
+        if (player.format != PlatformIdFormat::SteamId64 && player.format != PlatformIdFormat::Hex40) {
+            return;
+        }
+        const std::string_view name = ReadRecordText(record + kRecordNameOffset, text);
+        if (name.empty()) {
+            return;
+        }
+        std::memcpy(player.name.data(), name.data(), name.size());
+        players.push_back(player);
     });
     return true;
 }

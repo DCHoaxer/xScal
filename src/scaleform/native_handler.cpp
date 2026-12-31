@@ -37,7 +37,8 @@ template <typename T>
     }
     ScaleformValue value{};
     InitializeScaleformValue(value, type, payload);
-    std::memcpy(rawResult, &value, sizeof(value));
+    // std::memcpy(rawResult, &value, sizeof(value));
+    std::memcpy(rawResult, &value, layout::kResultValueSize);
     return true;
 }
 
@@ -182,7 +183,7 @@ template <typename T>
 
 }  // namespace
 
-NativeFunctionHandler::NativeFunctionHandler() noexcept
+NativeFunctionHandler::NativeFunctionHandler(Kind kind) noexcept
     : vtable_{nullptr},
       referenceCount_{1},
       referenceCountPadding_{0} {
@@ -192,9 +193,20 @@ NativeFunctionHandler::NativeFunctionHandler() noexcept
     static_assert(sizeof(NativeFunctionHandler) == 0x10);
     static const HandlerVtableEntry kVtable[] = {
         reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Identity),
-        reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Invoke),
+        // reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Invoke),
+        reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Invoke<Kind::Call>),
     };
-    vtable_ = kVtable;
+    static const HandlerVtableEntry kAsObjectVtable[] = {
+        reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Identity),
+        reinterpret_cast<HandlerVtableEntry>(&NativeFunctionHandler::Invoke<Kind::CallAsObject>),
+    };
+    // vtable_ = kVtable;
+    vtable_ = kind == Kind::Call ? kVtable : kAsObjectVtable;
+}
+
+NativeFunctionHandler& CallAsObjectHandler() noexcept {
+    static NativeFunctionHandler handler{NativeFunctionHandler::Kind::CallAsObject};
+    return handler;
 }
 
 bool PublishNativeCallbackRouter(
@@ -254,7 +266,8 @@ bool CommitScaleformResult(
             if (params.result == nullptr) {
                 return false;
             }
-            std::memcpy(params.result, &result.ownedValue, sizeof(result.ownedValue));
+            // std::memcpy(params.result, &result.ownedValue, sizeof(result.ownedValue));
+            std::memcpy(params.result, &result.ownedValue, layout::kResultValueSize);
             RelinkMovedScaleformValue(*static_cast<ScaleformValue*>(params.result));
             result.ForgetOwnedValue();
             return true;
@@ -273,6 +286,7 @@ void* __fastcall NativeFunctionHandler::Identity(void* handler) noexcept {
     return handler;
 }
 
+template <NativeFunctionHandler::Kind kKind>
 void __fastcall NativeFunctionHandler::Invoke(
     void* handler,
     const FunctionParams* params) noexcept {
@@ -299,6 +313,8 @@ void __fastcall NativeFunctionHandler::Invoke(
         params->movie,
         params->thisObject,
         params->argumentFrame,
+        nullptr,
+        params->userData,
     };
     callbackDispatchInFlight.fetch_add(1);
     ScaleformCallbackRouter* const router = activeCallbackRouter.load();
@@ -312,7 +328,10 @@ void __fastcall NativeFunctionHandler::Invoke(
         return;
     }
 
-    const bool dispatched = router->Dispatch(callbackName, call);
+    // const bool dispatched = router->Dispatch(callbackName, call);
+    const bool dispatched = kKind == Kind::CallAsObject
+        ? router->DispatchAsObject(callbackName, call)
+        : router->Dispatch(callbackName, call);
     callbackDispatchInFlight.fetch_sub(1);
 
     if (!dispatched) {

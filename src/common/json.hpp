@@ -80,9 +80,6 @@ public:
     [[nodiscard]] ArrayIterator Items() const noexcept;
     [[nodiscard]] Value FindMember(std::string_view name) const noexcept;
 
-    [[nodiscard]] MemberStatus ReadBooleanMember(
-        std::string_view name,
-        bool& value) const noexcept;
     [[nodiscard]] MemberStatus ReadIntegerMember(
         std::string_view name,
         std::int64_t& value) const noexcept;
@@ -174,5 +171,6 @@ void AppendString(std::string_view value, std::string& output);
     std::string& output,
     std::size_t maximumOutputBytes) noexcept;
 [[nodiscard]] bool AppendFloat(float value, std::string& output);
+[[nodiscard]] bool AppendDouble(double value, std::string& output);
 
 }  // namespace sf::json
