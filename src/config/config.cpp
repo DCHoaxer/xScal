@@ -23,6 +23,7 @@ enum class IniSection {
     Scaleform,
     XScalPriority,
     PerfPanel,
+    Files,
     Console,
 };
 
@@ -37,6 +38,7 @@ constexpr std::array kIniSectionNames{
     IniSectionName{IniSection::Scaleform, "Scaleform"},
     IniSectionName{IniSection::XScalPriority, "xScalPriority"},
     IniSectionName{IniSection::PerfPanel, "PerfPanel"},
+    IniSectionName{IniSection::Files, "Files"},
     IniSectionName{IniSection::Console, "Console"},
 };
 
@@ -378,6 +380,9 @@ bool ApplyXScalIni(
             } else if (section == IniSection::PerfPanel) {
                 applied = ApplyPerfPanelSetting(
                     name, value, config.perfPanel);
+            } else if (section == IniSection::Files) {
+                applied = EqualsIgnoreCase(name, "overwriteInPlace") &&
+                    ReadBoolean(value, config.files.overwriteInPlace);
             } else if (section == IniSection::Console) {
                 applied = EqualsIgnoreCase(name, "enabled") &&
                     ReadBoolean(value, config.console.enabled);

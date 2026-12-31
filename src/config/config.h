@@ -72,6 +72,10 @@ struct AddressLibraryConfig final {
 };
 
 
+struct FilesConfig final {
+    bool overwriteInPlace{false};
+};
+
 enum class ProcessPriorityClass {
     NoChange,
     AboveNormal,
@@ -100,6 +104,7 @@ struct RuntimeConfig final {
     XScalPriorityConfig xscalPriority{};
     ScaleformConfig scaleform{};
     PerfPanelConfig perfPanel{};
+    FilesConfig files{};
     ConsoleConfig console{};
     bool loadedFromIni{};
 };

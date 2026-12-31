@@ -63,6 +63,17 @@ Code: `DownloadAddressLibrary` and `Library::Parse` in
 `OfferAddressLibraryDownload` and `RunBackgroundJob` in
 [`src/runtime/runtime.cpp`](src/runtime/runtime.cpp).
 
+## Saving files
+
+xScal saves a file by writing a temporary file and renaming it over the
+original, so a failed save leaves the original intact. When the original is a
+symbolic link, the file it points to is replaced and the link is kept.
+
+Wine and Proton report a Unix symbolic link to a file as a regular file, and
+the link is replaced there. Set `overwriteInPlace=true` in the `[Files]`
+section of `xscal.ini` to write into the file itself instead. The link is
+then kept, but a save that fails part-way leaves the file incomplete.
+
 ## Disallowed plugins
 
 Plugins may not start programs, change other programs, or fake keyboard and
